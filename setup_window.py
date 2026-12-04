@@ -21,6 +21,7 @@ import objc
 from AppKit import (
     NSApp,
     NSBackingStoreBuffered,
+    NSBox,
     NSButton,
     NSColor,
     NSFont,
@@ -30,6 +31,7 @@ from AppKit import (
     NSLevelIndicator,
     NSObject,
     NSScreen,
+    NSTextAlignmentCenter,
     NSTextField,
     NSView,
     NSWindow,
@@ -43,9 +45,11 @@ from settings_guide import create_settings_guide, wisper_icon
 WIN_W = 520
 WIN_H = 460
 PAD = 32
-ROW_H = 72
 BTN_W = 132
-FOOTER_TOP = WIN_H - 24 - 30  # top edge of the footer buttons
+FOOTER_W = 168  # primary button: fits "Start using Wisper"
+CARD_H = 100  # a rounded card per permission / fix
+_LARGE = 3  # NSControlSizeLarge
+FOOTER_TOP = WIN_H - 24 - 32  # top edge of the footer buttons
 
 # NSWindowStyleMask
 _TITLED = 1 << 0
@@ -54,7 +58,6 @@ _FULL_SIZE_CONTENT = 1 << 15
 _FLOATING_LEVEL = 3  # NSFloatingWindowLevel — stays above System Settings
 _LEVEL_CONTINUOUS = 1  # NSLevelIndicatorStyleContinuousCapacity
 _TITLE_HIDDEN = 1  # NSWindowTitleHidden
-_ALIGN_CENTER = 2  # NSTextAlignmentCenter (macOS value; 1 is right-aligned)
 _WRAP = 0  # NSLineBreakByWordWrapping
 _BADGE_PT = 20.0
 
@@ -69,7 +72,7 @@ _PRIVACY = (
 
 # Permission rows: (key, title)
 _STEPS = [("mic", "Microphone"), ("ax", "Accessibility")]
-ROW_H = 104
+ROW_TOPS = (124, 236)  # top of each permission card
 AX_STUCK_S = 20.0  # waiting this long for the Accessibility switch → offer a reset
 
 
@@ -180,7 +183,7 @@ def _label(text, size=13.0, bold=False, secondary=False, lines=1, center=False):
         field.setLineBreakMode_(_WRAP)
         field.setMaximumNumberOfLines_(lines)
     if center:
-        field.setAlignment_(_ALIGN_CENTER)
+        field.setAlignment_(NSTextAlignmentCenter)
     return field
 
 
@@ -189,9 +192,27 @@ def _symbol(name):
 
 
 def _dots(page):
-    """Step indicator, e.g. "●  ○  ○  ○" on the first page."""
+    """Step indicator, e.g. "● ○ ○ ○" on the first page."""
     current = PAGES.index(page)
-    return "  ".join("●" if i == current else "○" for i in range(len(PAGES)))
+    return " ".join("●" if i == current else "○" for i in range(len(PAGES)))
+
+
+def _card(parent, x, top, w, h):
+    """A soft rounded panel that groups one row (System Settings style)."""
+    box = NSBox.alloc().initWithFrame_(NSMakeRect(0, 0, w, h))
+    box.setBoxType_(4)  # NSBoxCustom
+    box.setTitlePosition_(0)  # NSNoTitle
+    box.setCornerRadius_(12.0)
+    box.setBorderColor_(NSColor.separatorColor())
+    box.setFillColor_(NSColor.labelColor().colorWithAlphaComponent_(0.05))
+    return _place(parent, box, x, top, w, h)
+
+
+def _button(title, target, action, large=False):
+    button = NSButton.buttonWithTitle_target_action_(title, target, action)
+    if large:
+        button.setControlSize_(_LARGE)
+    return button
 
 
 def _place(parent, view, x, top, w, h):
@@ -270,27 +291,18 @@ class SetupWindowController(NSObject):
         self._build_try(self._pages["try"])
 
         # Shared chrome: step dots on top, Back / Skip / primary in the footer.
-        self._dots = _place(content, _label("", 11, secondary=True, center=True), 0, 18, WIN_W, 16)
-        self._back = _place(
-            content,
-            NSButton.buttonWithTitle_target_action_("Back", self, "backClicked:"),
-            PAD,
-            FOOTER_TOP,
-            90,
-            30,
-        )
-        self._skip = _place(
-            content,
-            NSButton.buttonWithTitle_target_action_("Skip for now", self, "nextClicked:"),
-            WIN_W - PAD - BTN_W - 8 - 120,
-            FOOTER_TOP,
-            120,
-            30,
-        )
-        primary = NSButton.buttonWithTitle_target_action_("Continue", self, "nextClicked:")
+        self._dots = _place(content, _label("", 9, secondary=True, center=True), 0, 16, WIN_W, 14)
+        back = _button("Back", self, "backClicked:", large=True)
+        self._back = _place(content, back, PAD, FOOTER_TOP, 90, 32)
+        # "Skip for now" is a quiet text link, so the one real next step stands out.
+        skip = _button("Skip for now", self, "nextClicked:")
+        skip.setBordered_(False)
+        skip.setContentTintColor_(NSColor.secondaryLabelColor())
+        self._skip = _place(content, skip, WIN_W - PAD - FOOTER_W - 112, FOOTER_TOP + 6, 104, 20)
+        primary = _button("Continue", self, "nextClicked:", large=True)
         primary.setBezelColor_(NSColor.controlAccentColor())
         primary.setKeyEquivalent_("\r")
-        self._primary = _place(content, primary, WIN_W - PAD - BTN_W, FOOTER_TOP, BTN_W, 30)
+        self._primary = _place(content, primary, WIN_W - PAD - FOOTER_W, FOOTER_TOP, FOOTER_W, 32)
 
         self._window = win
         self._guide._companion = win  # the Settings card keeps clear of this window
@@ -299,12 +311,12 @@ class SetupWindowController(NSObject):
     def _build_welcome(self, page):
         icon = NSImageView.alloc().initWithFrame_(NSMakeRect(0, 0, 96, 96))
         icon.setImage_(wisper_icon())
-        _place(page, icon, (WIN_W - 96) / 2, 52, 96, 96)
+        _place(page, icon, (WIN_W - 96) / 2, 44, 96, 96)
         _place(
             page,
             _label("Welcome to Wisper", 26, bold=True, center=True),
             PAD,
-            160,
+            156,
             WIN_W - 2 * PAD,
             34,
         )
@@ -312,18 +324,19 @@ class SetupWindowController(NSObject):
             page,
             _label("Speak instead of type — in any app.", 15, secondary=True, center=True),
             PAD,
-            198,
+            194,
             WIN_W - 2 * PAD,
             22,
         )
-        top = 248
+        _card(page, PAD, 240, WIN_W - 2 * PAD, 132)
+        top = 256
         for symbol, text in _FEATURES:
             glyph = NSImageView.alloc().initWithFrame_(NSMakeRect(0, 0, 20, 20))
             glyph.setImage_(_symbol(symbol))
             glyph.setContentTintColor_(NSColor.controlAccentColor())
-            _place(page, glyph, PAD + 24, top, 20, 20)
-            _place(page, _label(text, 13, lines=2), PAD + 56, top, WIN_W - 2 * PAD - 80, 36)
-            top += 42
+            _place(page, glyph, PAD + 18, top, 20, 20)
+            _place(page, _label(text, 13), PAD + 50, top + 1, WIN_W - 2 * PAD - 66, 18)
+            top += 36
 
     @objc.python_method
     def _build_permissions(self, page):
@@ -333,20 +346,21 @@ class SetupWindowController(NSObject):
         )
 
         badge_config = NSImageSymbolConfiguration.configurationWithPointSize_weight_(_BADGE_PT, 0.0)
-        top = 130
-        text_w = WIN_W - 2 * PAD - 40 - BTN_W - 12
-        for key, title in _STEPS:
+        inner = PAD + 16  # left edge of a card's contents
+        text_x = inner + 38
+        text_w = WIN_W - PAD - 16 - BTN_W - 16 - text_x
+        for (key, title), top in zip(_STEPS, ROW_TOPS):
+            _card(page, PAD, top, WIN_W - 2 * PAD, CARD_H)
             badge = NSImageView.alloc().initWithFrame_(NSMakeRect(0, 0, 26, 26))
             badge.setSymbolConfiguration_(badge_config)
-            _place(page, badge, PAD, top, 26, 26)
-            _place(page, _label(title, 14, bold=True), PAD + 40, top + 2, 260, 20)
+            _place(page, badge, inner, top + 14, 26, 26)
+            _place(page, _label(title, 14, bold=True), text_x, top + 16, text_w, 20)
             detail = _place(
-                page, _label("", 12, secondary=True, lines=3), PAD + 40, top + 24, text_w, 48
+                page, _label("", 12, secondary=True, lines=3), text_x, top + 38, text_w, 46
             )
-            button = NSButton.buttonWithTitle_target_action_("Allow", self, f"{key}Clicked:")
-            _place(page, button, WIN_W - PAD - BTN_W, top + 2, BTN_W, 28)
+            button = _button("Allow", self, f"{key}Clicked:", large=True)
+            _place(page, button, WIN_W - PAD - 16 - BTN_W, top + (CARD_H - 32) / 2, BTN_W, 32)
             self._rows[key] = {"badge": badge, "detail": detail, "button": button, "mode": None}
-            top += ROW_H
 
         # Live input meter under the Microphone row, shown while checking the mic.
         meter = NSLevelIndicator.alloc().initWithFrame_(NSMakeRect(0, 0, text_w, 10))
@@ -354,17 +368,17 @@ class SetupWindowController(NSObject):
         meter.setMinValue_(0.0)
         meter.setMaxValue_(1.0)
         meter.setHidden_(True)
-        self._meter = _place(page, meter, PAD + 40, 130 + 76, text_w, 10)
+        self._meter = _place(page, meter, text_x, ROW_TOPS[0] + 78, text_w, 8)
 
         lock = NSImageView.alloc().initWithFrame_(NSMakeRect(0, 0, 16, 16))
         lock.setImage_(_symbol("lock.fill"))
         lock.setContentTintColor_(NSColor.secondaryLabelColor())
-        _place(page, lock, PAD, 350, 16, 16)
+        _place(page, lock, PAD + 4, 354, 14, 14)
         _place(
             page,
             _label(_PRIVACY, 11, secondary=True, lines=2),
             PAD + 24,
-            348,
+            352,
             WIN_W - 2 * PAD - 24,
             30,
         )
@@ -375,8 +389,8 @@ class SetupWindowController(NSObject):
         _place(
             page,
             _label(
-                "Hold it while you talk and let go when you're done — Wisper types it "
-                "wherever your cursor is. You can change the key anytime from the menu bar.",
+                "Hold it, talk, let go — Wisper types it wherever your cursor is. "
+                "You can change the key anytime from the menu bar.",
                 13,
                 secondary=True,
                 lines=3,
@@ -396,24 +410,21 @@ class SetupWindowController(NSObject):
         self._keycap = _label("", 30, bold=True, center=True)
         self._keycap.setFrame_(NSMakeRect(0, 22, 112, 40))
         cap.addSubview_(self._keycap)
-        _place(page, cap, (WIN_W - 112) / 2, 156, 112, 84)
+        _place(page, cap, (WIN_W - 112) / 2, 148, 112, 84)
 
         badge = NSImageView.alloc().initWithFrame_(NSMakeRect(0, 0, 26, 26))
         badge.setSymbolConfiguration_(
             NSImageSymbolConfiguration.configurationWithPointSize_weight_(_BADGE_PT, 0.0)
         )
-        _place(page, badge, PAD, 276, 26, 26)
-        title = _place(page, _label("", 14, bold=True), PAD + 40, 276, 300, 20)
-        detail = _place(
-            page,
-            _label("", 12, secondary=True, lines=3),
-            PAD + 40,
-            298,
-            WIN_W - 2 * PAD - 40 - BTN_W - 8,
-            48,
-        )
-        button = NSButton.buttonWithTitle_target_action_("Open Settings", self, "globeClicked:")
-        _place(page, button, WIN_W - PAD - BTN_W, 278, BTN_W, 28)
+        top = 256
+        text_x = PAD + 16 + 38
+        text_w = WIN_W - PAD - 16 - BTN_W - 16 - text_x
+        _card(page, PAD, top, WIN_W - 2 * PAD, CARD_H)
+        _place(page, badge, PAD + 16, top + 14, 26, 26)
+        title = _place(page, _label("", 14, bold=True), text_x, top + 16, text_w, 20)
+        detail = _place(page, _label("", 12, secondary=True, lines=3), text_x, top + 38, text_w, 46)
+        button = _button("Open Settings", self, "globeClicked:", large=True)
+        _place(page, button, WIN_W - PAD - 16 - BTN_W, top + (CARD_H - 32) / 2, BTN_W, 32)
         self._globe_row = {"badge": badge, "title": title, "detail": detail, "button": button}
 
     @objc.python_method
@@ -422,7 +433,10 @@ class SetupWindowController(NSObject):
         self._try_hint = _place(
             page, _label("", 13, secondary=True, lines=2), PAD, 84, WIN_W - 2 * PAD, 36
         )
+        _card(page, PAD, 136, WIN_W - 2 * PAD, 150)
         box = NSTextField.textFieldWithString_("")
+        box.setBezeled_(False)
+        box.setDrawsBackground_(False)
         box.setEditable_(False)
         box.setSelectable_(True)
         box.setFont_(NSFont.systemFontOfSize_(17.0))
@@ -430,7 +444,7 @@ class SetupWindowController(NSObject):
         box.cell().setWraps_(True)
         box.cell().setScrollable_(False)
         box.setUsesSingleLineMode_(False)
-        self._transcript_box = _place(page, box, PAD, 136, WIN_W - 2 * PAD, 150)
+        self._transcript_box = _place(page, box, PAD + 14, 150, WIN_W - 2 * PAD - 28, 124)
         self._try_status = _place(
             page, _label("", 12, secondary=True, lines=2), PAD, 298, WIN_W - 2 * PAD, 34
         )

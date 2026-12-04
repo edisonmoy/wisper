@@ -160,8 +160,8 @@ def test_factory_defaults():
 
 
 def test_dots_marks_current_step():
-    assert _dots("welcome") == "●  ○  ○  ○"
-    assert _dots("try") == "○  ○  ○  ●"
+    assert _dots("welcome") == "● ○ ○ ○"
+    assert _dots("try") == "○ ○ ○ ●"
 
 
 # --------------------------------------------------------------------- show

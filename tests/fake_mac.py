@@ -211,6 +211,9 @@ class FakeAppKit:
             def CGColor(self):
                 return self
 
+            def colorWithAlphaComponent_(self, alpha):
+                return Color(f"{self}@{alpha}")
+
         class Colors:
             def __getattr__(self, name):
                 return lambda: Color(name)
@@ -301,6 +304,7 @@ class FakeAppKit:
             "NSView": _Alloc("view", self.views),
             "NSImageView": _Alloc("image", self.views),
             "NSLevelIndicator": _Alloc("meter", self.views),
+            "NSBox": _Alloc("card", self.views),
             "_DragTile": _Alloc("dragtile", self.views),
             "NSWindow": Windows("window"),
             "NSPanel": Windows("panel"),
