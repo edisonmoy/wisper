@@ -19,7 +19,8 @@ class Config:
     hotkey_key: str = ""  # pynput Key name (e.g. "alt_r"); if set, overrides hotkey_vk
     mic_name: str = ""  # sounddevice device name; empty = system default
     dictionary: list[str] = field(default_factory=list)  # custom words/phrases to bias STT
-    onboarded: bool = False  # finished (or skipped through) the first-run setup guide
+    # Finished the first-run setup guide? None = config predates the guide (decided on launch).
+    onboarded: bool | None = None
 
     def __post_init__(self):
         if self.model not in MODELS:
@@ -35,7 +36,7 @@ class Config:
         if not isinstance(self.mic_name, str):
             self.mic_name = ""
         if not isinstance(self.onboarded, bool):
-            self.onboarded = False
+            self.onboarded = None
         if not isinstance(self.dictionary, list) or not all(
             isinstance(w, str) for w in self.dictionary
         ):

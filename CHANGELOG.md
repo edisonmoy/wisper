@@ -12,6 +12,11 @@ All notable changes to Wisper are documented here.
   checklist. It detects the Globe-key emoji/dictation conflict and includes a practice box
   that shows your first dictation live, with speech-model download status.
 - **Setup Guide…** menu item.
+- Permissions step: a floating card docks beside System Settings with exactly what to click
+  (and Wisper's icon to drag into the list), then confirms "Wisper is on ✓". A live mic check
+  confirms Wisper can actually hear you and flags a silent or missing mic. A **Reset & Retry**
+  fix appears if the Accessibility switch is on but not taking effect.
+- `reset_setup.sh` puts Wisper back to first-run state (permissions and/or guide) for testing.
 
 ### Fixed
 - Installer no longer picks macOS's built-in Python 3.9, which Wisper can't run on.

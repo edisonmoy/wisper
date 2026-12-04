@@ -43,6 +43,8 @@ permissions.py    macOS permission status checks and requests
 launcher.c        Native Wisper.app launcher (spawns Python so permissions show as "Wisper")
 build_app.sh      Compiles launcher.c and builds/signs Wisper.app
 setup_window.py   First-run setup guide (welcome, permissions, hotkey, try it)
+settings_guide.py Floating "turn on Wisper" card docked beside System Settings
+mic_check.py      Live mic level check used by the setup guide's permissions step
 postprocessor.py  PostProcessor — regex + optional MLX text cleanup
 recorder.py       AudioRecorder — sounddevice microphone capture
 transcriber.py    Transcriber — faster-whisper inference wrapper
@@ -52,6 +54,7 @@ utils.py          format_age — human-readable time formatting
 tests/            pytest suite (100% branch coverage)
 install.sh        One-line installer (curl | bash, or run from a clone)
 uninstall.sh      One-command uninstaller
+reset_setup.sh    Reset Wisper's permissions + setup guide to test the first-run flow
 ```
 
 ## Running tests
@@ -67,6 +70,19 @@ pytest tests/ -k "not TestPostProcessorAI and not benchmark_ai and not benchmark
 # Including AI/benchmark tests (requires Apple Silicon + MLX)
 pytest tests/ --cov=. --cov-branch --cov-report=term-missing -q
 ```
+
+## Testing the first-run setup flow
+
+To walk through the setup guide again on your Mac, as a new user would:
+
+```bash
+bash reset_setup.sh                    # forget Wisper's Microphone + Accessibility permissions, replay the guide
+bash reset_setup.sh --guide-only       # replay the guide, keep permissions
+bash reset_setup.sh --permissions-only # forget permissions only
+```
+
+It only touches Wisper's own entries (`com.wisper.app`) and keeps your history, dictionary and
+other settings. You can also open the guide any time from the menu bar: **Setup Guide…**.
 
 ## Lint
 

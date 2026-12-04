@@ -13,6 +13,7 @@ select = ["E", "F", "W", "I"]
 known-first-party = [
     "config", "history", "hotkey", "overlay",
     "recorder", "transcriber", "updater", "permissions", "setup_window",
+    "settings_guide", "mic_check",
 ]
 
 [tool.pytest.ini_options]

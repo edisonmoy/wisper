@@ -11,18 +11,45 @@ import pytest
 import setup_window
 from setup_window import (
     _ALL_SET,
-    _DRAG_OP_COPY,
     _INTRO,
+    AX_STUCK_S,
     PAGES,
+    RowState,
     _dots,
-    _drag_hint_text,
-    _DragTile,
-    _wisper_icon,
+    ax_row_state,
     create_setup_window,
+    mic_row_state,
 )
 
 GRANTED = {"mic": "granted", "ax": "granted"}
 MISSING = {"mic": "missing", "ax": "missing"}
+
+
+class FakeMic:
+    """Stands in for mic_check.MicLevelMonitor; tests flip its attributes."""
+
+    def __init__(self):
+        self.device = None
+        self.running = False
+        self.heard = False
+        self.error = None
+        self.silent_too_long = False
+        self.level = 0.0
+        self.fail_to_start = False
+        self.starts = 0
+
+    def start(self):
+        self.starts += 1
+        if self.fail_to_start:
+            self.error = "no input device"
+        else:
+            self.running = True
+
+    def stop(self):
+        self.running = False
+
+    def device_name(self):
+        return "MacBook Pro Microphone"
 
 
 @pytest.fixture
@@ -30,10 +57,12 @@ def statuses():
     """Mutable permission + Globe-key state read by the controller on each refresh."""
     state = dict(MISSING)
     state["fn_conflict"] = False
+    state["can_reset"] = True
     with (
         patch("permissions.microphone_status", side_effect=lambda: state["mic"]),
         patch("permissions.accessibility_status", side_effect=lambda: state["ax"]),
         patch("permissions.fn_key_conflict", side_effect=lambda: state["fn_conflict"]),
+        patch("permissions.can_reset", side_effect=lambda: state["can_reset"]),
     ):
         yield state
 
@@ -45,7 +74,7 @@ def _fresh_mock(*_a, **_kw):
 @pytest.fixture
 def env():
     """Mutable app state exposed to the window through its callables."""
-    return {"hotkey": "fn", "model_ready": False}
+    return {"hotkey": "fn", "model_ready": False, "mic_device": None}
 
 
 @pytest.fixture
@@ -57,13 +86,18 @@ def ctl(statuses, env):
         cls.alloc.return_value.initWithFrame_.side_effect = _fresh_mock
         return cls
 
+    guide = MagicMock()
+    guide.is_showing.return_value = False
     with (
         patch("setup_window.NSButton") as button_cls,
         patch("setup_window.NSTextField") as text_cls,
         patch("setup_window.NSImageView", fresh_cls()),
         patch("setup_window.NSView", fresh_cls()),
-        patch("setup_window._DragTile", fresh_cls()),
+        patch("setup_window.NSLevelIndicator", fresh_cls()),
         patch("setup_window.NSWindow"),
+        patch("setup_window.MicLevelMonitor", FakeMic),
+        patch("setup_window.create_settings_guide", return_value=guide) as make_guide,
+        patch("setup_window.wisper_icon"),
     ):
         button_cls.buttonWithTitle_target_action_.side_effect = _fresh_mock
         text_cls.labelWithString_.side_effect = _fresh_mock
@@ -75,14 +109,19 @@ def ctl(statuses, env):
             on_finish=on_finish,
             hotkey_label=lambda: env["hotkey"],
             model_ready=lambda: env["model_ready"],
+            mic_device=lambda: env["mic_device"],
         )
         obj._on_change_mock = on_change
         obj._on_finish_mock = on_finish
+        obj._make_guide = make_guide
         yield obj
 
 
 def _shown(ctl, page=None):
     with patch("setup_window.NSTimer") as timer_cls:
+        timer_cls.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_.side_effect = (
+            _fresh_mock
+        )
         if page is None:
             ctl.show_(None)
         else:
@@ -101,18 +140,23 @@ def test_factory_initialises_state(ctl):
     assert ctl._window is None
     assert ctl._timer is None
     assert ctl._statuses == {}
-    assert ctl._drag_hint == []
     assert ctl._page == "welcome"
     assert ctl.wants_transcript() is False
+    assert ctl._make_guide.call_args.kwargs["on_done"] == ctl._guide_done
 
 
 def test_factory_defaults():
-    with patch("setup_window.SetupWindowController") as cls:
-        obj = create_setup_window(MagicMock())
+    with (
+        patch("setup_window.SetupWindowController") as cls,
+        patch("setup_window.create_settings_guide"),
+        patch("setup_window.MicLevelMonitor"),
+    ):
+        create_setup_window(MagicMock())
     obj = cls.alloc.return_value.init.return_value
     assert obj._on_finish() is None
     assert obj._hotkey_label() == "fn"
     assert obj._model_ready() is True
+    assert obj._mic_device() is None
 
 
 def test_dots_marks_current_step():
@@ -129,7 +173,6 @@ def test_show_builds_window_once_and_starts_polling(ctl):
     assert window is not None
     assert set(ctl._pages) == set(PAGES)
     assert set(ctl._rows) == {"mic", "ax"}
-    assert len(ctl._drag_hint) == 2
     window.makeKeyAndOrderFront_.assert_called_with(None)
     timer_cls.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_.assert_called_once()
 
@@ -181,12 +224,6 @@ def test_show_reports_initial_statuses(ctl):
     ctl._on_change_mock.assert_called_once_with(MISSING)
 
 
-def test_show_hides_drag_hint(ctl):
-    _shown(ctl)
-    for view in ctl._drag_hint:
-        view.setHidden_.assert_called_with(True)
-
-
 # --------------------------------------------------------------- navigation
 
 
@@ -212,22 +249,221 @@ def test_finish_on_last_page_reports_and_closes(ctl):
     assert ctl.wants_transcript() is False
 
 
+# -------------------------------------------------------- row state (pure)
+
+
+def test_mic_row_states():
+    mic = FakeMic()
+    assert mic_row_state("missing", None, mic).mode == "allow"
+    assert mic_row_state("denied", None, mic).mode == "settings"
+    assert mic_row_state("granted", None, mic) == RowState(
+        "checkmark.circle.fill", "ok", "Allowed."
+    )
+    mic.running = True
+    assert mic_row_state("granted", None, mic).tone == "wait"
+    mic.silent_too_long = True
+    state = mic_row_state("granted", None, mic)
+    assert (state.mode, state.tone) == ("sound", "warn")
+    assert "MacBook Pro Microphone" in state.detail
+    mic.error = "boom"
+    assert mic_row_state("granted", None, mic).mode == "retry"
+    heard = mic_row_state("granted", "USB Mic", mic)
+    assert heard.tone == "ok" and "USB Mic" in heard.detail and heard.button is None
+
+
+def test_ax_row_states():
+    assert ax_row_state("granted", None, 0, True).tone == "ok"
+    assert ax_row_state("missing", None, 0, True).mode == "settings"
+    waiting = ax_row_state("missing", 100.0, 105.0, True)
+    assert (waiting.tone, waiting.mode) == ("wait", "settings")
+    assert ax_row_state("missing", 100.0, 100.0 + AX_STUCK_S, True).mode == "reset"
+    # Not running as Wisper.app → tccutil can't target us; keep waiting instead.
+    assert ax_row_state("missing", 100.0, 100.0 + AX_STUCK_S, False).mode == "settings"
+
+
 # -------------------------------------------------------------- permissions
 
 
-def test_mic_click_requests_microphone(ctl):
+def test_permissions_rows_render_and_highlight_next_step(ctl):
+    _shown(ctl, "permissions")
+    mic, ax = ctl._rows["mic"], ctl._rows["ax"]
+    mic["button"].setTitle_.assert_called_with("Allow")
+    ax["button"].setTitle_.assert_called_with("Open Settings")
+    accent = setup_window.NSColor.controlAccentColor.return_value
+    mic["button"].setBezelColor_.assert_called_with(accent)
+    ax["button"].setBezelColor_.assert_called_with(None)
+    ctl._intro.setStringValue_.assert_called_with(_INTRO)
+
+
+def test_mic_allow_shows_native_prompt(ctl):
+    _shown(ctl, "permissions")
     with patch("permissions.request_microphone") as req:
         ctl.micClicked_(None)
     req.assert_called_once()
+    ctl._guide.show_for.assert_not_called()
 
 
-def test_ax_click_requests_accessibility_and_reveals_drag_hint(ctl):
-    _shown(ctl)
-    with patch("permissions.request_accessibility") as req:
+def test_mic_denied_opens_settings_with_guide_card(ctl, statuses):
+    statuses["mic"] = "denied"
+    _shown(ctl, "permissions")
+    with patch("permissions.open_settings") as open_settings:
+        ctl.micClicked_(None)
+    open_settings.assert_called_once_with("Microphone")
+    ctl._guide.show_for.assert_called_once_with("Microphone")
+
+
+def test_mic_granted_starts_live_check_and_meter(ctl, statuses, env):
+    statuses["mic"] = "granted"
+    env["mic_device"] = "USB Mic"
+    timers = _shown(ctl, "permissions")
+    assert ctl._mic.running and ctl._mic.device == "USB Mic"
+    schedule = timers.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_
+    selectors = [c.args[2] for c in schedule.call_args_list]
+    assert "meterTick:" in selectors
+    ctl._meter.setHidden_.assert_called_with(False)
+    assert "say something" in ctl._row_states["mic"].detail
+
+
+def test_meter_tick_drives_meter_until_voice_heard(ctl, statuses):
+    statuses["mic"] = "granted"
+    _shown(ctl, "permissions")
+    meter_timer = ctl._meter_timer
+    ctl._mic.level = 0.4
+    ctl.meterTick_(None)
+    ctl._meter.setDoubleValue_.assert_called_with(0.4)
+    assert ctl._mic.running
+
+    ctl._mic.heard = True
+    ctl.meterTick_(None)
+    assert ctl._mic.running is False
+    meter_timer.invalidate.assert_called_once()
+    assert ctl._meter_timer is None
+    ctl._meter.setHidden_.assert_called_with(True)
+    assert "heard you on MacBook Pro Microphone" in ctl._row_states["mic"].detail
+
+    ctl.tick_(None)  # once heard, the check doesn't restart
+    assert ctl._mic.starts == 1
+
+
+def test_mic_silence_offers_sound_settings(ctl, statuses):
+    statuses["mic"] = "granted"
+    _shown(ctl, "permissions")
+    ctl._mic.silent_too_long = True
+    ctl.meterTick_(None)
+    ctl._rows["mic"]["button"].setTitle_.assert_called_with("Sound Settings")
+    with patch("permissions.open_sound_settings") as open_sound:
+        ctl.micClicked_(None)
+    open_sound.assert_called_once()
+
+
+def test_mic_that_wont_start_offers_retry(ctl, statuses):
+    statuses["mic"] = "granted"
+    ctl._mic.fail_to_start = True
+    _shown(ctl, "permissions")
+    assert ctl._meter_timer is None
+    ctl._rows["mic"]["button"].setTitle_.assert_called_with("Try Again")
+    ctl.tick_(None)  # no automatic retry loop
+    assert ctl._mic.starts == 1
+
+    ctl._mic.fail_to_start = False
+    with patch("setup_window.NSTimer"):
+        ctl.micClicked_(None)
+    assert ctl._mic.starts == 2
+    assert ctl._mic.running
+
+
+def test_mic_check_stops_when_leaving_page(ctl, statuses):
+    statuses["mic"] = "granted"
+    _shown(ctl, "permissions")
+    with patch("setup_window.NSTimer"):
+        ctl.nextClicked_(None)
+    assert ctl._mic.running is False
+    ctl._guide.hide_.assert_called_with(None)
+
+
+def test_mic_check_stops_when_window_hidden(ctl, statuses):
+    statuses["mic"] = "granted"
+    _shown(ctl, "permissions")
+    ctl._window.isVisible.return_value = False
+    ctl.tick_(None)
+    assert ctl._mic.running is False
+
+
+def test_mic_check_not_run_on_other_pages(ctl, statuses):
+    statuses["mic"] = "granted"
+    _shown(ctl, "welcome")
+    assert ctl._mic.starts == 0
+
+
+def test_close_stops_mic_check_and_guide(ctl, statuses):
+    statuses["mic"] = "granted"
+    _shown(ctl, "permissions")
+    ctl.close_(None)
+    assert ctl._mic.running is False
+    ctl._guide.hide_.assert_called_with(None)
+
+
+def test_unknown_mic_mode_just_refreshes(ctl, statuses):
+    statuses["mic"] = "granted"
+    ctl._mic.fail_to_start = True  # keep the check from running
+    _shown(ctl, "permissions")
+    ctl._rows["mic"]["mode"] = None
+    ctl.micClicked_(None)  # must not raise
+
+
+def test_ax_click_opens_settings_with_guide_and_waits(ctl):
+    _shown(ctl, "permissions")
+    with (
+        patch("permissions.request_accessibility") as req,
+        patch("permissions.reset_permission") as reset,
+    ):
         ctl.axClicked_(None)
     req.assert_called_once()
-    for view in ctl._drag_hint:
-        view.setHidden_.assert_called_with(False)
+    reset.assert_not_called()
+    ctl._guide.show_for.assert_called_once_with("Accessibility")
+    assert ctl._row_states["ax"].tone == "wait"
+    ctl._rows["ax"]["button"].setTitle_.assert_called_with("Show Me Again")
+
+
+def test_ax_stuck_offers_reset_and_retry(ctl):
+    _shown(ctl, "permissions")
+    with patch("permissions.request_accessibility"):
+        ctl.axClicked_(None)
+    ctl._ax_requested_at -= AX_STUCK_S
+    ctl.tick_(None)
+    ctl._rows["ax"]["button"].setTitle_.assert_called_with("Reset & Retry")
+    with (
+        patch("permissions.request_accessibility") as req,
+        patch("permissions.reset_permission") as reset,
+    ):
+        ctl.axClicked_(None)
+    reset.assert_called_once_with("Accessibility")
+    req.assert_called_once()
+    assert ctl._row_states["ax"].mode == "settings"  # waiting again, fresh timer
+
+
+def test_granting_while_card_up_celebrates_and_clears_wait(ctl, statuses):
+    _shown(ctl, "permissions")
+    with patch("permissions.request_accessibility"):
+        ctl.axClicked_(None)
+    ctl._guide.is_showing.side_effect = lambda pane=None: pane == "Accessibility"
+    statuses["ax"] = "granted"
+    ctl.tick_(None)
+    ctl._guide.mark_done.assert_called_once()
+    assert ctl._ax_requested_at is None
+    assert ctl._row_states["ax"].tone == "ok"
+
+
+def test_guide_done_brings_setup_window_back(ctl):
+    ctl._guide_done()  # before the window exists: nothing to do
+    _shown(ctl, "permissions")
+    ctl._window.makeKeyAndOrderFront_.reset_mock()
+    ctl._guide_done()
+    ctl._window.makeKeyAndOrderFront_.assert_called_once_with(None)
+    ctl._window.isVisible.return_value = False
+    ctl._window.makeKeyAndOrderFront_.reset_mock()
+    ctl._guide_done()
+    ctl._window.makeKeyAndOrderFront_.assert_not_called()
 
 
 def test_tick_refreshes(ctl, statuses):
@@ -253,13 +489,15 @@ def test_skip_moves_on_without_permissions(ctl):
     assert ctl._page == "hotkey"
 
 
-def test_refresh_skips_when_unchanged(ctl):
-    _shown(ctl)
+def test_refresh_skips_redraw_when_unchanged(ctl):
+    _shown(ctl, "permissions")
     ctl._on_change_mock.reset_mock()
     ctl._intro.reset_mock()
+    ctl._rows["mic"]["detail"].reset_mock()
     ctl.tick_(None)
     ctl._on_change_mock.assert_not_called()
     ctl._intro.setStringValue_.assert_not_called()
+    ctl._rows["mic"]["detail"].setStringValue_.assert_not_called()
 
 
 def test_forced_refresh_without_change_does_not_notify(ctl):
@@ -271,37 +509,12 @@ def test_forced_refresh_without_change_does_not_notify(ctl):
 
 def test_refresh_all_granted(ctl, statuses):
     statuses.update(GRANTED)
+    ctl._mic_heard_on = "MacBook Pro Microphone"
     _shown(ctl, "permissions")
     ctl._intro.setStringValue_.assert_called_with(_ALL_SET)
     for row in ctl._rows.values():
         row["button"].setHidden_.assert_called_with(True)
-        row["detail"].setStringValue_.assert_called_with("Enabled")
-
-
-def test_refresh_missing_shows_step_buttons(ctl):
-    _shown(ctl, "permissions")
-    ctl._intro.setStringValue_.assert_called_with(_INTRO)
-    ctl._rows["mic"]["button"].setTitle_.assert_called_with("Allow")
-    ctl._rows["ax"]["button"].setTitle_.assert_called_with("Open Settings")
-    ctl._rows["mic"]["button"].setHidden_.assert_called_with(False)
-
-
-def test_refresh_denied_mic_points_to_settings(ctl, statuses):
-    statuses["mic"] = "denied"
-    _shown(ctl)
-    row = ctl._rows["mic"]
-    row["button"].setTitle_.assert_called_with("Open Settings")
-    assert "Settings" in _last(row["detail"].setStringValue_)
-
-
-def test_refresh_hides_drag_hint_once_accessibility_granted(ctl, statuses):
-    _shown(ctl)
-    with patch("permissions.request_accessibility"):
-        ctl.axClicked_(None)
-    statuses["ax"] = "granted"
-    ctl.tick_(None)
-    for view in ctl._drag_hint:
-        view.setHidden_.assert_called_with(True)
+        row["button"].setBezelColor_.assert_called_with(None)
 
 
 # ------------------------------------------------------------------- hotkey
@@ -453,62 +666,3 @@ def test_stop_timer_if_done_without_timer(ctl, statuses):
     _shown(ctl)
     ctl._timer = None
     ctl.close_(None)  # must not raise
-
-
-# ---------------------------------------------------------------- drag tile
-
-
-def test_wisper_icon_prefers_generated_icns(tmp_path):
-    (tmp_path / "assets").mkdir()
-    (tmp_path / "assets" / "wisper.icns").write_bytes(b"x")
-    with (
-        patch("setup_window.REPO_DIR", tmp_path),
-        patch("setup_window.NSImage") as ns_image,
-    ):
-        icon = _wisper_icon()
-    ns_image.alloc.return_value.initWithContentsOfFile_.assert_called_once_with(
-        str(tmp_path / "assets" / "wisper.icns")
-    )
-    assert icon is ns_image.alloc.return_value.initWithContentsOfFile_.return_value
-
-
-def test_wisper_icon_falls_back_to_binary_icon(tmp_path):
-    with (
-        patch("setup_window.REPO_DIR", tmp_path),
-        patch("setup_window.NSWorkspace") as ws,
-        patch("permissions.responsible_binary", return_value="/bin/python3.11"),
-    ):
-        icon = _wisper_icon()
-    ws.sharedWorkspace.return_value.iconForFile_.assert_called_once_with("/bin/python3.11")
-    assert icon is ws.sharedWorkspace.return_value.iconForFile_.return_value
-
-
-def test_drag_tile_drags_responsible_binary_file_url():
-    tile = _DragTile.__new__(_DragTile)
-    tile._icon = MagicMock()
-    tile.bounds = MagicMock()
-    tile.beginDraggingSessionWithItems_event_source_ = MagicMock()
-    event = MagicMock()
-    with (
-        patch("setup_window.NSDraggingItem") as drag_item,
-        patch("setup_window.NSURL") as ns_url,
-        patch("permissions.responsible_binary", return_value="/bin/python3.11"),
-    ):
-        tile.mouseDown_(event)
-    ns_url.fileURLWithPath_.assert_called_once_with("/bin/python3.11")
-    item = drag_item.alloc.return_value.initWithPasteboardWriter_.return_value
-    item.setDraggingFrame_contents_.assert_called_once_with(tile.bounds.return_value, tile._icon)
-    tile.beginDraggingSessionWithItems_event_source_.assert_called_once_with([item], event, tile)
-
-
-def test_drag_tile_offers_copy_operation():
-    tile = _DragTile.__new__(_DragTile)
-    assert tile.draggingSession_sourceOperationMaskForDraggingContext_(None, 0) == _DRAG_OP_COPY
-
-
-def test_drag_hint_text_for_wisper_bundle():
-    assert _drag_hint_text("Wisper") == "Turn on Wisper. Not listed? Drag this in:"
-
-
-def test_drag_hint_text_explains_interpreter_name():
-    assert "python3.11 (that's Wisper)" in _drag_hint_text("python3.11")

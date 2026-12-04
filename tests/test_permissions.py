@@ -211,3 +211,72 @@ def test_open_keyboard_settings():
     with patch("permissions.subprocess.run") as run:
         permissions.open_keyboard_settings()
     run.assert_called_once_with(["open", permissions._KEYBOARD_SETTINGS_URL])
+
+
+# ------------------------------------------------------------- reset / sound
+
+
+def test_open_sound_settings():
+    with patch("permissions.subprocess.run") as run:
+        permissions.open_sound_settings()
+    run.assert_called_once_with(["open", permissions._SOUND_INPUT_URL])
+
+
+def test_can_reset_only_inside_app_bundle(monkeypatch):
+    monkeypatch.delenv("WISPER_APP_BUNDLE", raising=False)
+    assert permissions.can_reset() is False
+    monkeypatch.setenv("WISPER_APP_BUNDLE", "/Applications/Wisper.app")
+    assert permissions.can_reset() is True
+
+
+@pytest.mark.parametrize("code, expected", [(0, True), (1, False)])
+def test_reset_permission_targets_own_bundle(code, expected):
+    with patch("permissions.subprocess.run", return_value=MagicMock(returncode=code)) as run:
+        assert permissions.reset_permission("Accessibility") is expected
+    assert run.call_args.args[0] == ["tccutil", "reset", "Accessibility", "com.wisper.app"]
+
+
+def test_reset_permission_without_tccutil():
+    with patch("permissions.subprocess.run", side_effect=FileNotFoundError()):
+        assert permissions.reset_permission("Microphone") is False
+
+
+# ----------------------------------------------------- settings window bounds
+
+
+def _quartz(windows):
+    q = MagicMock()
+    q.CGWindowListCopyWindowInfo.return_value = windows
+    return q
+
+
+def _win(owner, layer=0, w=700, h=500, x=100, y=50):
+    return {
+        "kCGWindowOwnerName": owner,
+        "kCGWindowLayer": layer,
+        "kCGWindowBounds": {"X": x, "Y": y, "Width": w, "Height": h},
+    }
+
+
+def test_settings_window_bounds_finds_frontmost_settings_window():
+    windows = [
+        _win("Safari"),
+        _win("System Settings", layer=25),  # menu-bar-level helper
+        _win("System Settings", w=40),  # too small
+        _win("System Settings", x=10, y=20),
+        _win("System Settings", x=999),
+    ]
+    with patch.dict(sys.modules, {"Quartz": _quartz(windows)}):
+        assert permissions.settings_window_bounds() == (10, 20, 700, 500)
+
+
+def test_settings_window_bounds_none_when_closed():
+    with patch.dict(sys.modules, {"Quartz": _quartz(None)}):
+        assert permissions.settings_window_bounds() is None
+    with patch.dict(sys.modules, {"Quartz": _quartz([_win("Finder")])}):
+        assert permissions.settings_window_bounds() is None
+
+
+def test_settings_window_bounds_without_quartz():
+    with patch.dict(sys.modules, {"Quartz": None}):
+        assert permissions.settings_window_bounds() is None

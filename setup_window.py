@@ -3,33 +3,42 @@
 A short, one-thing-per-screen onboarding in the spirit of Wispr Flow and
 Granola. Each page shows live status: the window polls once a second, so a
 permission or setting flips to a green checkmark the moment macOS reports
-it — no restart, no "click here when done". The last page is a practice
-box: hold the hotkey, speak, and the transcript lands right in the window.
+it — no restart, no "click here when done".
+
+The permissions page goes past "is the switch on": once the microphone is
+allowed it listens for a moment and confirms it can actually hear you (or
+says what's wrong), and when it sends you to System Settings a small card
+docks beside that window showing exactly what to click (settings_guide.py).
+
+The last page is a practice box: hold the hotkey, speak, and the transcript
+lands right in the window.
 """
+
+import time
+from typing import NamedTuple
 
 import objc
 from AppKit import (
-    NSURL,
     NSApp,
     NSBackingStoreBuffered,
     NSButton,
     NSColor,
-    NSDraggingItem,
     NSFont,
     NSImage,
     NSImageSymbolConfiguration,
     NSImageView,
+    NSLevelIndicator,
     NSObject,
     NSScreen,
     NSTextField,
     NSView,
     NSWindow,
-    NSWorkspace,
 )
 from Foundation import NSMakeRect, NSTimer
 
 import permissions
-from config import REPO_DIR
+from mic_check import MicLevelMonitor
+from settings_guide import create_settings_guide, wisper_icon
 
 WIN_W = 520
 WIN_H = 460
@@ -43,7 +52,7 @@ _TITLED = 1 << 0
 _CLOSABLE = 1 << 1
 _FULL_SIZE_CONTENT = 1 << 15
 _FLOATING_LEVEL = 3  # NSFloatingWindowLevel — stays above System Settings
-_DRAG_OP_COPY = 1  # NSDragOperationCopy
+_LEVEL_CONTINUOUS = 1  # NSLevelIndicatorStyleContinuousCapacity
 _TITLE_HIDDEN = 1  # NSWindowTitleHidden
 _ALIGN_CENTER = 2  # NSTextAlignmentCenter (macOS value; 1 is right-aligned)
 _WRAP = 0  # NSLineBreakByWordWrapping
@@ -51,14 +60,102 @@ _BADGE_PT = 20.0
 
 PAGES = ("welcome", "permissions", "hotkey", "try")
 
-_INTRO = "So Wisper can hear you, and type for you."
-_ALL_SET = "You're all set."
+_INTRO = "Two switches so Wisper can hear you and type for you. Takes about a minute."
+_ALL_SET = "You're all set — both permissions are on and working."
+_PRIVACY = (
+    "Private by design: Wisper only listens while you hold your hotkey, and everything "
+    "is transcribed right here on your Mac. Nothing is uploaded."
+)
 
-# Permission rows: (key, title, detail shown until granted)
-_STEPS = [
-    ("mic", "Microphone", "To hear your voice."),
-    ("ax", "Accessibility", "To detect your hotkey and paste text."),
-]
+# Permission rows: (key, title)
+_STEPS = [("mic", "Microphone"), ("ax", "Accessibility")]
+ROW_H = 104
+AX_STUCK_S = 20.0  # waiting this long for the Accessibility switch → offer a reset
+
+
+class RowState(NamedTuple):
+    """How one permission row looks. ``mode`` says what its button does."""
+
+    symbol: str  # SF Symbol for the badge
+    tone: str  # "todo" | "ok" | "warn" | "wait"
+    detail: str
+    button: str | None = None  # button title, or None for no button
+    mode: str | None = None
+
+
+def mic_row_state(status, heard_on, monitor) -> RowState:
+    """Microphone row: allowed? and if so, can we actually hear you?"""
+    if status == "denied":
+        return RowState(
+            "exclamationmark.circle.fill",
+            "warn",
+            "Microphone access is turned off. Switch Wisper on in Settings — we'll show you where.",
+            "Open Settings",
+            "settings",
+        )
+    if status != "granted":
+        return RowState(
+            "1.circle",
+            "todo",
+            "So Wisper can hear you. macOS will ask — click Allow.",
+            "Allow",
+            "allow",
+        )
+    if heard_on:
+        return RowState("checkmark.circle.fill", "ok", f"Working — heard you on {heard_on}.")
+    if monitor.error:
+        return RowState(
+            "exclamationmark.circle.fill",
+            "warn",
+            "Allowed, but the microphone wouldn't start. Is one connected?",
+            "Try Again",
+            "retry",
+        )
+    if monitor.silent_too_long:
+        return RowState(
+            "exclamationmark.circle.fill",
+            "warn",
+            f"Allowed, but it's silent on {monitor.device_name()}. Pick the right mic "
+            "or turn up the input level.",
+            "Sound Settings",
+            "sound",
+        )
+    if monitor.running:
+        return RowState("waveform", "wait", "Allowed. Now say something to check it works…")
+    return RowState("checkmark.circle.fill", "ok", "Allowed.")
+
+
+def ax_row_state(status, requested_at, now, can_reset) -> RowState:
+    """Accessibility row: not asked yet → waiting on you in Settings → stuck → on."""
+    if status == "granted":
+        return RowState(
+            "checkmark.circle.fill", "ok", "Enabled — Wisper can see your hotkey and paste."
+        )
+    if requested_at is None:
+        return RowState(
+            "2.circle",
+            "todo",
+            "So Wisper can notice your hotkey and paste text. You'll flip one switch.",
+            "Open Settings",
+            "settings",
+        )
+    if can_reset and now - requested_at >= AX_STUCK_S:
+        return RowState(
+            "exclamationmark.circle.fill",
+            "warn",
+            "Switched it on and still waiting? macOS may be holding an old entry "
+            "for Wisper — a reset clears it.",
+            "Reset & Retry",
+            "reset",
+        )
+    return RowState(
+        "hourglass",
+        "wait",
+        "Waiting for you to switch on Wisper in System Settings…",
+        "Show Me Again",
+        "settings",
+    )
+
 
 _FEATURES = [
     ("mic.fill", "Hold a key, speak, let go — your words appear at your cursor."),
@@ -91,21 +188,6 @@ def _symbol(name):
     return NSImage.imageWithSystemSymbolName_accessibilityDescription_(name, None)
 
 
-def _drag_hint_text(name):
-    if name == "Wisper":
-        return "Turn on Wisper. Not listed? Drag this in:"
-    # Not launched through Wisper.app, so macOS lists the Python interpreter.
-    return f"Turn on {name} (that's Wisper). Not listed? Drag this in:"
-
-
-def _wisper_icon():
-    """Wisper's app icon if it's been generated, else the binary's generic Finder icon."""
-    icns = REPO_DIR / "assets" / "wisper.icns"
-    if icns.exists():
-        return NSImage.alloc().initWithContentsOfFile_(str(icns))
-    return NSWorkspace.sharedWorkspace().iconForFile_(permissions.responsible_binary())
-
-
 def _dots(page):
     """Step indicator, e.g. "●  ○  ○  ○" on the first page."""
     current = PAGES.index(page)
@@ -119,25 +201,12 @@ def _place(parent, view, x, top, w, h):
     return view
 
 
-class _DragTile(NSView):
-    """Icon + name of the binary macOS tracks permissions for, draggable into Settings lists.
-
-    Fallback for when the row isn't already in the Accessibility list: drag
-    the tile onto the list to add it.
-    """
-
-    def mouseDown_(self, event):
-        path = permissions.responsible_binary()
-        item = NSDraggingItem.alloc().initWithPasteboardWriter_(NSURL.fileURLWithPath_(path))
-        item.setDraggingFrame_contents_(self.bounds(), self._icon)
-        self.beginDraggingSessionWithItems_event_source_([item], event, self)
-
-    def draggingSession_sourceOperationMaskForDraggingContext_(self, _session, _context):
-        return _DRAG_OP_COPY
-
-
 def create_setup_window(
-    on_change, on_finish=None, hotkey_label=lambda: "fn", model_ready=lambda: True
+    on_change,
+    on_finish=None,
+    hotkey_label=lambda: "fn",
+    model_ready=lambda: True,
+    mic_device=lambda: None,
 ) -> "SetupWindowController":
     """Module-level factory — keeps the extra args away from PyObjC's selector scanner.
 
@@ -146,6 +215,7 @@ def create_setup_window(
     ``on_finish()`` is called when the user clicks Finish on the last page.
     ``hotkey_label()`` returns the current hotkey's display name ("fn").
     ``model_ready()`` says whether the speech model has finished downloading.
+    ``mic_device()`` names the input Wisper records from (None = system default).
     """
     obj = SetupWindowController.alloc().init()
     obj._on_change = on_change
@@ -162,8 +232,14 @@ def create_setup_window(
     obj._model_is_ready = None
     obj._capturing = False
     obj._got_transcript = False
-    obj._drag_hint = []
+    obj._mic_device = mic_device
     obj._intro = None
+    obj._mic = MicLevelMonitor()
+    obj._mic_heard_on = None  # device name once the mic check heard you
+    obj._meter_timer = None
+    obj._ax_requested_at = None
+    obj._row_states = {}
+    obj._guide = create_settings_guide(on_done=obj._guide_done)
     return obj
 
 
@@ -221,7 +297,7 @@ class SetupWindowController(NSObject):
     @objc.python_method
     def _build_welcome(self, page):
         icon = NSImageView.alloc().initWithFrame_(NSMakeRect(0, 0, 96, 96))
-        icon.setImage_(_wisper_icon())
+        icon.setImage_(wisper_icon())
         _place(page, icon, (WIN_W - 96) / 2, 52, 96, 96)
         _place(
             page,
@@ -252,51 +328,45 @@ class SetupWindowController(NSObject):
     def _build_permissions(self, page):
         _place(page, _label("Two quick permissions", 22, bold=True), PAD, 48, WIN_W - 2 * PAD, 30)
         self._intro = _place(
-            page, _label(_INTRO, 13, secondary=True, lines=2), PAD, 84, WIN_W - 2 * PAD, 36
+            page, _label(_INTRO, 13, secondary=True, lines=2), PAD, 82, WIN_W - 2 * PAD, 36
         )
 
         badge_config = NSImageSymbolConfiguration.configurationWithPointSize_weight_(_BADGE_PT, 0.0)
-        top = 140
-        for key, title, detail in _STEPS:
+        top = 130
+        text_w = WIN_W - 2 * PAD - 40 - BTN_W - 12
+        for key, title in _STEPS:
             badge = NSImageView.alloc().initWithFrame_(NSMakeRect(0, 0, 26, 26))
             badge.setSymbolConfiguration_(badge_config)
             _place(page, badge, PAD, top, 26, 26)
-            _place(page, _label(title, 14, bold=True), PAD + 40, top, 260, 20)
-            detail_label = _place(
-                page,
-                _label(detail, 12, secondary=True, lines=2),
-                PAD + 40,
-                top + 22,
-                WIN_W - 2 * PAD - 40 - BTN_W - 8,
-                32,
+            _place(page, _label(title, 14, bold=True), PAD + 40, top + 2, 260, 20)
+            detail = _place(
+                page, _label("", 12, secondary=True, lines=3), PAD + 40, top + 24, text_w, 48
             )
             button = NSButton.buttonWithTitle_target_action_("Allow", self, f"{key}Clicked:")
             _place(page, button, WIN_W - PAD - BTN_W, top + 2, BTN_W, 28)
-            self._rows[key] = {"badge": badge, "detail": detail_label, "button": button}
+            self._rows[key] = {"badge": badge, "detail": detail, "button": button, "mode": None}
             top += ROW_H
 
-        # Drag fallback under the Accessibility row (hidden until that step is started).
-        hint = _place(
+        # Live input meter under the Microphone row, shown while checking the mic.
+        meter = NSLevelIndicator.alloc().initWithFrame_(NSMakeRect(0, 0, text_w, 10))
+        meter.setLevelIndicatorStyle_(_LEVEL_CONTINUOUS)
+        meter.setMinValue_(0.0)
+        meter.setMaxValue_(1.0)
+        meter.setHidden_(True)
+        self._meter = _place(page, meter, PAD + 40, 130 + 76, text_w, 10)
+
+        lock = NSImageView.alloc().initWithFrame_(NSMakeRect(0, 0, 16, 16))
+        lock.setImage_(_symbol("lock.fill"))
+        lock.setContentTintColor_(NSColor.secondaryLabelColor())
+        _place(page, lock, PAD, 350, 16, 16)
+        _place(
             page,
-            _label(_drag_hint_text(permissions.responsible_name()), 11, secondary=True, lines=2),
-            PAD + 40,
-            top - 14,
-            WIN_W - 2 * PAD - 40 - 80,
+            _label(_PRIVACY, 11, secondary=True, lines=2),
+            PAD + 24,
+            348,
+            WIN_W - 2 * PAD - 24,
             30,
         )
-        tile = _DragTile.alloc().initWithFrame_(NSMakeRect(0, 0, 64, 52))
-        icon = _wisper_icon()
-        icon.setSize_((36, 36))
-        tile._icon = icon
-        icon_view = NSImageView.alloc().initWithFrame_(NSMakeRect(14, 14, 36, 36))
-        icon_view.setImage_(icon)
-        tile.addSubview_(icon_view)
-        name = _label(permissions.responsible_name(), 9, secondary=True, center=True)
-        name.setFrame_(NSMakeRect(0, 0, 64, 12))
-        tile.addSubview_(name)
-        tile.setToolTip_("Drag into the Accessibility list in System Settings")
-        _place(page, tile, WIN_W - PAD - 64, top - 20, 64, 52)
-        self._drag_hint = [hint, tile]
 
     @objc.python_method
     def _build_hotkey(self, page):
@@ -382,6 +452,7 @@ class SetupWindowController(NSObject):
         NSApp.activateIgnoringOtherApps_(True)
         self._window.makeKeyAndOrderFront_(None)
         self._capturing = self._page == "try"
+        self._sync_mic_check()  # now that the window is actually on screen
         if self._timer is None:
             self._timer = NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
                 1.0, self, "tick:", None, True
@@ -395,6 +466,7 @@ class SetupWindowController(NSObject):
         self._capturing = False
         if self._window is not None:
             self._window.orderOut_(None)
+        self._leave_permissions()
         self._stop_timer_if_done()
 
     @objc.python_method
@@ -420,12 +492,35 @@ class SetupWindowController(NSObject):
     # --------------------------------------------------------------- actions
 
     def micClicked_(self, _sender):
-        permissions.request_microphone()
+        mode = self._rows["mic"]["mode"]
+        if mode == "allow":
+            permissions.request_microphone()  # native "Allow" prompt
+        elif mode == "settings":
+            permissions.open_settings("Microphone")
+            self._guide.show_for("Microphone")
+        elif mode == "sound":
+            permissions.open_sound_settings()
+        elif mode == "retry":
+            self._mic.stop()
+            self._mic.error = None
+        self._refresh(force=True)
 
     def axClicked_(self, _sender):
+        if self._rows["ax"]["mode"] == "reset":
+            permissions.reset_permission("Accessibility")
+        # Adds Wisper to the list (if it isn't there) and opens the pane.
         permissions.request_accessibility()
-        for view in self._drag_hint:
-            view.setHidden_(False)
+        self._guide.show_for("Accessibility")
+        self._ax_requested_at = time.monotonic()
+        self._refresh(force=True)
+
+    def meterTick_(self, _timer):
+        """Fast tick (10×/s) while the mic check runs: drive the meter."""
+        self._meter.setDoubleValue_(self._mic.level)
+        if self._mic.heard:
+            self._mic_heard_on = self._mic.device_name()
+            self._stop_mic_check()
+        self._render_rows()
 
     def globeClicked_(self, _sender):
         permissions.open_keyboard_settings()
@@ -444,6 +539,7 @@ class SetupWindowController(NSObject):
 
     def windowWillClose_(self, _notification):
         self._capturing = False
+        self._leave_permissions()
         self._stop_timer_if_done()
 
     def tick_(self, _timer):
@@ -452,7 +548,50 @@ class SetupWindowController(NSObject):
     # -------------------------------------------------------------- internal
 
     @objc.python_method
+    def _guide_done(self):
+        """The Settings card finished celebrating — bring the setup guide back up."""
+        if self._window is not None and self._window.isVisible():
+            NSApp.activateIgnoringOtherApps_(True)
+            self._window.makeKeyAndOrderFront_(None)
+
+    @objc.python_method
+    def _leave_permissions(self):
+        self._stop_mic_check()
+        self._guide.hide_(None)
+
+    @objc.python_method
+    def _stop_mic_check(self):
+        self._mic.stop()
+        if self._meter_timer is not None:
+            self._meter_timer.invalidate()
+            self._meter_timer = None
+
+    @objc.python_method
+    def _sync_mic_check(self):
+        """Run the live mic check only while it's useful and on screen."""
+        wanted = (
+            self._page == "permissions"
+            and self._window.isVisible()
+            and self._statuses.get("mic") == "granted"
+            and self._mic_heard_on is None
+            and self._mic.error is None
+        )
+        if wanted and not self._mic.running:
+            self._mic.device = self._mic_device()
+            self._mic.start()
+            if self._mic.running:
+                self._meter_timer = (
+                    NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
+                        0.1, self, "meterTick:", None, True
+                    )
+                )
+        elif not wanted and self._mic.running:
+            self._stop_mic_check()
+
+    @objc.python_method
     def _go(self, page):
+        if self._page == "permissions" and page != "permissions":
+            self._leave_permissions()
         self._page = page
         self._render_page()
         self._refresh(force=True)
@@ -505,44 +644,60 @@ class SetupWindowController(NSObject):
         if self._page == "permissions":
             self._primary.setEnabled_(everything)
             self._skip.setHidden_(everything)
-        if statuses == self._statuses and not force:
-            return
         changed = statuses != self._statuses
         self._statuses = statuses
-
-        for i, (key, _title, detail) in enumerate(_STEPS, start=1):
-            self._render_row(i, key, detail, statuses[key])
-
-        # Only reveal the drag fallback once the user has started that step.
-        if force or statuses["ax"] == "granted":
-            for view in self._drag_hint:
-                view.setHidden_(True)
-        self._intro.setStringValue_(_ALL_SET if everything else _INTRO)
-
+        if changed or force:
+            self._intro.setStringValue_(_ALL_SET if everything else _INTRO)
         if changed:
+            if statuses["ax"] == "granted":
+                self._ax_requested_at = None
+            # Flipped on while the Settings card was up → it celebrates and leaves.
+            for pane, key in (("Microphone", "mic"), ("Accessibility", "ax")):
+                if statuses[key] == "granted" and self._guide.is_showing(pane):
+                    self._guide.mark_done()
             self._on_change(statuses)
+        self._sync_mic_check()
+        self._render_rows(force)
         if not self._window.isVisible():
             self._stop_timer_if_done()
 
     @objc.python_method
-    def _render_row(self, index, key, detail, status):
+    def _render_rows(self, force=False):
+        states = {
+            "mic": mic_row_state(self._statuses["mic"], self._mic_heard_on, self._mic),
+            "ax": ax_row_state(
+                self._statuses["ax"],
+                self._ax_requested_at,
+                time.monotonic(),
+                permissions.can_reset(),
+            ),
+        }
+        # The first row that still needs you gets the accent color: one clear next step.
+        active = next((k for k, _ in _STEPS if states[k].button), None)
+        for key, state in states.items():
+            if force or state != self._row_states.get(key):
+                self._render_row(key, state)
+            self._rows[key]["button"].setBezelColor_(
+                NSColor.controlAccentColor() if key == active else None
+            )
+        self._row_states = states
+        self._meter.setHidden_(states["mic"].tone != "wait")
+
+    @objc.python_method
+    def _render_row(self, key, state):
         row = self._rows[key]
-        badge, button = row["badge"], row["button"]
-        if status == "granted":
-            name, color, text = "checkmark.circle.fill", NSColor.systemGreenColor(), "Enabled"
-        elif status == "denied":
-            name, color = "exclamationmark.circle.fill", NSColor.systemOrangeColor()
-            text = "Turned off. Enable it in Settings."
-        else:
-            name, color, text = f"{index}.circle", NSColor.tertiaryLabelColor(), detail
-        badge.setImage_(_symbol(name))
-        badge.setContentTintColor_(color)
-        row["detail"].setStringValue_(text)
-        button.setHidden_(status == "granted")
-        if key == "mic" and status == "missing":
-            button.setTitle_("Allow")
-        else:
-            button.setTitle_("Open Settings")
+        color = {
+            "ok": NSColor.systemGreenColor,
+            "warn": NSColor.systemOrangeColor,
+            "wait": NSColor.controlAccentColor,
+        }.get(state.tone, NSColor.tertiaryLabelColor)()
+        row["badge"].setImage_(_symbol(state.symbol))
+        row["badge"].setContentTintColor_(color)
+        row["detail"].setStringValue_(state.detail)
+        row["button"].setHidden_(state.button is None)
+        if state.button:
+            row["button"].setTitle_(state.button)
+        row["mode"] = state.mode
 
     @objc.python_method
     def _refresh_globe(self, force):

@@ -55,9 +55,16 @@ A four-step guide walks you through everything. Each step turns green the moment
 with no restarts:
 
 1. **Welcome.** What Wisper does, in one screen.
-2. **Permissions.** Click **Allow** for the Microphone, then **Open Settings** and switch on
-   **Wisper** under Accessibility. If it isn't listed, drag the Wisper icon from the guide into
-   the list.
+2. **Permissions.** Two switches, one at a time. The next one to do is highlighted.
+   - **Microphone:** click **Allow** in the macOS prompt. The guide then listens for a moment
+     and confirms it can actually hear you ("Working — heard you on MacBook Pro Microphone").
+     If it hears only silence, it points you to Sound settings to pick the right mic.
+   - **Accessibility:** click **Open Settings**. A small card docks right beside System
+     Settings that says *Find Wisper ← Switch it on*, with the Wisper icon to drag into the
+     list if it isn't there. When the switch flips, the card says **Wisper is on ✓** and brings
+     you back.
+   - If you switched Accessibility on but nothing happens (macOS sometimes keeps an old entry
+     after an update), the guide offers **Reset & Retry**.
 3. **Your hotkey.** Shows the key to hold (`fn` by default). If your Globe key is set to open
    emoji or dictation, the guide opens Keyboard settings at the one option to change and turns
    green once it's fixed.

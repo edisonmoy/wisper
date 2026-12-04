@@ -582,7 +582,7 @@ def test_check_permissions_first_run_missing_permissions_still_starts_at_welcome
 
 
 def test_check_permissions_existing_user_skips_welcome(wa, tmp_app_dir):
-    wa.config.onboarded = False
+    wa.config.onboarded = None
     wa._show_setup_pending = None
     wa.db.add("earlier dictation", audio_ms=500, model="base.en", latency_ms=100)
     with patch.object(app_mod, "all_granted", return_value=True):
@@ -590,6 +590,15 @@ def test_check_permissions_existing_user_skips_welcome(wa, tmp_app_dir):
     assert wa._show_setup_pending is None
     assert wa.config.onboarded is True
     assert Config.load().onboarded is True
+
+
+def test_check_permissions_explicit_reset_replays_guide_for_existing_user(wa):
+    wa.config.onboarded = False  # as written by reset_setup.sh
+    wa._show_setup_pending = None
+    wa.db.add("earlier dictation", audio_ms=500, model="base.en", latency_ms=100)
+    with patch.object(app_mod, "all_granted", return_value=True):
+        wa._check_permissions()
+    assert wa._show_setup_pending == "welcome"
 
 
 def test_check_permissions_warns_and_queues_permissions_when_missing(wa):
@@ -652,6 +661,9 @@ def test_setup_window_wired_to_app_state():
     assert captured["model_ready"]() is False
     instance.transcriber._model = MagicMock()
     assert captured["model_ready"]() is True
+    assert captured["mic_device"]() is None
+    instance.config.mic_name = "USB Mic"
+    assert captured["mic_device"]() == "USB Mic"
 
 
 def test_permissions_changed_restarts_hotkey_when_accessibility_turns_on(wa):

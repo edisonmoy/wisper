@@ -224,6 +224,7 @@ class WisperApp(rumps.App):
             on_finish=self._on_setup_finished,
             hotkey_label=self._hotkey_label,
             model_ready=lambda: self.transcriber.is_loaded,
+            mic_device=lambda: self.config.mic_name or None,
         )
         self._ax_granted = accessibility_status() == "granted"
         self._show_setup_pending: str | None = None  # setup-guide page to open on first tick
@@ -457,8 +458,9 @@ class WisperApp(rumps.App):
         """On launch, open the setup guide for new users or when a permission is missing."""
         granted = all_granted()
         if not self.config.onboarded:
-            if granted and self.db.get_recent(1):
+            if self.config.onboarded is None and granted and self.db.get_recent(1):
                 # Used Wisper before the setup guide existed — don't greet them again.
+                # (An explicit False, e.g. from reset_setup.sh, always shows the guide.)
                 self._on_setup_finished()
             else:
                 logger.info("First run; showing setup guide")

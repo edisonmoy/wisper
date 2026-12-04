@@ -16,6 +16,10 @@ Status = Literal["granted", "missing", "denied"]
 
 _SETTINGS_URL = "x-apple.systempreferences:com.apple.preference.security?Privacy_{}"
 _KEYBOARD_SETTINGS_URL = "x-apple.systempreferences:com.apple.Keyboard-Settings.extension"
+_SOUND_INPUT_URL = "x-apple.systempreferences:com.apple.preference.sound?input"
+
+BUNDLE_ID = "com.wisper.app"  # what build_app.sh signs Wisper.app as; TCC keys on it
+_SETTINGS_APPS = ("System Settings", "System Preferences")
 
 # com.apple.HIToolbox AppleFnUsageType — what pressing the Globe/fn key alone does.
 # 0 = Do Nothing; anything else (input source, emoji picker, dictation) fights
@@ -53,6 +57,57 @@ def responsible_name() -> str:
 def open_settings(pane: str) -> None:
     """Open System Settings → Privacy & Security → ``pane`` (e.g. "Microphone")."""
     subprocess.run(["open", _SETTINGS_URL.format(pane)])
+
+
+def open_sound_settings() -> None:
+    """Open System Settings → Sound → Input, to pick the right mic or raise its level."""
+    subprocess.run(["open", _SOUND_INPUT_URL])
+
+
+def can_reset() -> bool:
+    """True when running as Wisper.app, so ``tccutil`` can address our permission entries."""
+    return bool(os.environ.get("WISPER_APP_BUNDLE"))
+
+
+def reset_permission(service: str) -> bool:
+    """Forget Wisper's entry for ``service`` ("Accessibility", "Microphone", …).
+
+    Fixes the classic "the switch is on but it doesn't work" state: every
+    rebuild of Wisper.app changes its code signature, and macOS can keep a
+    stale entry for the old one. After a reset, requesting again adds a
+    fresh entry. Only touches Wisper's own entry.
+    """
+    try:
+        r = subprocess.run(["tccutil", "reset", service, BUNDLE_ID], capture_output=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0
+
+
+def settings_window_bounds() -> tuple[float, float, float, float] | None:
+    """(x, y, width, height) of the frontmost System Settings window, or None.
+
+    Quartz screen coordinates: origin at the top-left of the primary display.
+    Window owner names and bounds don't need Screen Recording permission.
+    """
+    try:
+        import Quartz  # type: ignore  # macOS-only
+    except ImportError:
+        return None
+    windows = Quartz.CGWindowListCopyWindowInfo(
+        Quartz.kCGWindowListOptionOnScreenOnly | Quartz.kCGWindowListExcludeDesktopElements,
+        Quartz.kCGNullWindowID,
+    )
+    for info in windows or []:
+        if info.get("kCGWindowOwnerName") not in _SETTINGS_APPS:
+            continue
+        if info.get("kCGWindowLayer", 0) != 0:
+            continue
+        b = info.get("kCGWindowBounds") or {}
+        if b.get("Width", 0) < 300:  # skip toolbars, sheets' shadows, etc.
+            continue
+        return (b["X"], b["Y"], b["Width"], b["Height"])
+    return None
 
 
 # ---------------------------------------------------------------- microphone
