@@ -81,6 +81,7 @@ jobs:
             tests/test_setup_window.py \
             tests/test_settings_guide.py \
             tests/test_mic_check.py \
+            tests/test_setup_e2e.py \
             -k "not TestPostProcessorAI and not benchmark_ai and not benchmark_report" \
             --tb=short \
             --cov=. \

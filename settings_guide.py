@@ -49,7 +49,7 @@ _WRAP = 0  # NSLineBreakByWordWrapping
 # (Only Accessibility-style lists have a "+"/drop target; Microphone doesn't.)
 _PANES = {
     "Accessibility": (
-        ["Find Wisper in the list", "Switch it on", "Confirm with Touch ID or your password"],
+        ["Find Wisper in the list", "Switch it on", "Approve with Touch ID if asked"],
         True,
     ),
     "Microphone": (["Find Wisper in the list", "Switch it on"], False),
@@ -109,6 +109,33 @@ def dock_origin(bounds, primary_h, visible, w, h):
     return x, y, side
 
 
+def _overlaps(a, b):
+    ax, ay, aw, ah = a
+    bx, by, bw, bh = b
+    return ax < bx + bw and bx < ax + aw and ay < by + bh and by < ay + ah
+
+
+def clear_of(card, other, visible, gap=GAP):
+    """New origin for window ``other`` so the docked ``card`` doesn't cover it, or None.
+
+    On smaller screens there isn't always room for System Settings, the card
+    and the setup guide side by side. We can't move Settings (that would need
+    the very permission we're asking for), but the guide is ours: slide it
+    below the card, or above if that doesn't fit. Rects are (x, y, w, h) in
+    AppKit coordinates.
+    """
+    if not _overlaps(card, other):
+        return None
+    vx, vy, vw, vh = visible
+    cx, cy, cw, ch = card
+    ox, oy, ow, oh = other
+    if cy - gap - oh >= vy:
+        return ox, cy - gap - oh
+    if cy + ch + gap + oh <= vy + vh:
+        return ox, cy + ch + gap
+    return None
+
+
 class _DragTile(NSView):
     """Icon + name of the binary macOS tracks permissions for, draggable into Settings lists."""
 
@@ -138,6 +165,8 @@ def create_settings_guide(on_done=None) -> "SettingsGuide":
     obj._timer = None
     obj._bounds = object()  # sentinel: never equal to real bounds → first follow positions
     obj._side = None
+    obj._companion = None  # the setup guide window, kept clear of the card
+    obj._companion_home = None  # where it was before we moved it
     obj._step_labels = []
     obj._drop_views = []
     return obj
@@ -182,6 +211,9 @@ class SettingsGuide(NSObject):
             self._timer = None
         if self._panel is not None:
             self._panel.orderOut_(None)
+        if self._companion_home is not None:  # put the setup guide back where it was
+            self._companion.setFrameOrigin_(self._companion_home)
+            self._companion_home = None
 
     def finishDone_(self, _):
         self.hide_(None)
@@ -204,6 +236,18 @@ class SettingsGuide(NSObject):
             bounds, screens[0].frame().size.height, visible, frame.size.width, frame.size.height
         )
         self._panel.setFrameOrigin_((x, y))
+        companion = self._companion
+        if companion is not None and companion.isVisible():
+            cf = companion.frame()
+            moved = clear_of(
+                (x, y, frame.size.width, frame.size.height),
+                (cf.origin.x, cf.origin.y, cf.size.width, cf.size.height),
+                visible,
+            )
+            if moved is not None:
+                if self._companion_home is None:
+                    self._companion_home = (cf.origin.x, cf.origin.y)
+                companion.setFrameOrigin_(moved)
         if side != self._side:
             self._side = side
             self._step_labels[0].setStringValue_(f"1   {_PANES[self._pane][0][0]}{_ARROWS[side]}")

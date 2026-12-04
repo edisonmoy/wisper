@@ -294,3 +294,58 @@ def test_drag_tile_offers_copy_operation():
 def test_drag_hint_text():
     assert _drag_hint_text("Wisper") == "Not in the list? Drag this into it:"
     assert "“python3.11”" in _drag_hint_text("python3.11")
+
+
+# ------------------------------------------------------- keeping the guide clear
+
+
+def test_clear_of_leaves_non_overlapping_window_alone():
+    assert settings_guide.clear_of((600, 500, 290, 200), (40, 200, 520, 460), VISIBLE) is None
+
+
+def test_clear_of_slides_window_below_then_above():
+    visible = (0, 0, 1512, 945)
+    assert settings_guide.clear_of((216, 548, 290, 238), (40, 242, 520, 460), visible) == (
+        40,
+        548 - GAP - 460,
+    )
+    # No room below → above.
+    assert settings_guide.clear_of((216, 100, 290, 238), (40, 50, 520, 460), visible) == (
+        40,
+        100 + 238 + GAP,
+    )
+    # Neither fits → leave it.
+    assert settings_guide.clear_of((216, 300, 290, 400), (40, 200, 520, 460), visible) is None
+
+
+def test_follow_moves_companion_out_from_under_card(guide, bounds):
+    companion = MagicMock()
+    companion.isVisible.return_value = True
+    f = companion.frame.return_value
+    f.origin.x, f.origin.y, f.size.width, f.size.height = 600, 300, 520, 460
+    guide._companion = companion
+    bounds["value"] = (1000, 100, 580, 600)  # card goes left of Settings, over the guide
+    guide.show_for("Accessibility")
+    x, y = guide._panel_mock.setFrameOrigin_.call_args.args[0]
+    assert x == 1000 - GAP - GUIDE_W
+    companion.setFrameOrigin_.assert_called_once_with((600, y - GAP - 460))
+
+    bounds["value"] = (1000, 150, 580, 600)  # moved again: home is still the original spot
+    guide.follow_(None)
+    guide.hide_(None)
+    companion.setFrameOrigin_.assert_called_with((600, 300))
+    assert guide._companion_home is None
+
+
+def test_follow_ignores_hidden_or_clear_companion(guide, bounds):
+    companion = MagicMock()
+    companion.isVisible.return_value = False
+    guide._companion = companion
+    guide.show_for("Accessibility")
+    companion.frame.assert_not_called()
+    companion.isVisible.return_value = True
+    f = companion.frame.return_value
+    f.origin.x, f.origin.y, f.size.width, f.size.height = 0, 0, 10, 10
+    bounds["value"] = (300, 120, 700, 600)
+    guide.follow_(None)
+    companion.setFrameOrigin_.assert_not_called()

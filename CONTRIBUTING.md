@@ -84,6 +84,22 @@ bash reset_setup.sh --permissions-only # forget permissions only
 It only touches Wisper's own entries (`com.wisper.app`) and keeps your history, dictionary and
 other settings. You can also open the guide any time from the menu bar: **Setup Guide…**.
 
+### End-to-end on a simulated Mac
+
+`tests/test_setup_e2e.py` runs the real app and setup guide through a new user's whole first
+run (welcome → mic prompt → live mic check → Accessibility via the Settings card → Globe key →
+practice dictation → finish). It also covers the stale-entry reset, a previously denied mic and a
+silent mic. It runs against `tests/fake_mac.py`, which simulates macOS's privacy database,
+prompts, System Settings, the Globe key setting and a microphone. To see the screens:
+
+```bash
+WISPER_SNAPSHOT_DIR=/tmp/wisper-screens pytest tests/test_setup_e2e.py
+python tests/render_setup_screens.py /tmp/wisper-screens   # PNG per step + layout checks
+```
+
+The renderer flags text that overflows its frame and windows that cover each other. It's a
+wireframe, not a screenshot: check the real look on a Mac with `bash reset_setup.sh`.
+
 ## Lint
 
 ```bash

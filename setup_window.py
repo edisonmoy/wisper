@@ -293,6 +293,7 @@ class SetupWindowController(NSObject):
         self._primary = _place(content, primary, WIN_W - PAD - BTN_W, FOOTER_TOP, BTN_W, 30)
 
         self._window = win
+        self._guide._companion = win  # the Settings card keeps clear of this window
 
     @objc.python_method
     def _build_welcome(self, page):
