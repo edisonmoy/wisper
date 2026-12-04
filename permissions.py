@@ -15,6 +15,12 @@ from typing import Literal
 Status = Literal["granted", "missing", "denied"]
 
 _SETTINGS_URL = "x-apple.systempreferences:com.apple.preference.security?Privacy_{}"
+_KEYBOARD_SETTINGS_URL = "x-apple.systempreferences:com.apple.Keyboard-Settings.extension"
+
+# com.apple.HIToolbox AppleFnUsageType — what pressing the Globe/fn key alone does.
+# 0 = Do Nothing; anything else (input source, emoji picker, dictation) fights
+# with fn as a dictation hotkey. macOS ships with it set to something else.
+_FN_USAGE_DO_NOTHING = 0
 
 # AVAuthorizationStatus values
 _AV_RESTRICTED = 1
@@ -114,6 +120,38 @@ def request_accessibility() -> None:
     except ImportError:
         pass
     open_settings("Accessibility")
+
+
+# ----------------------------------------------------------------- globe key
+
+
+def fn_key_conflict() -> bool:
+    """True if pressing Globe/fn alone triggers a macOS action (emoji, dictation…).
+
+    That action fires alongside Wisper whenever fn is the hotkey, so the setup
+    guide asks the user to set "Press 🌐 key to" → "Do Nothing". An unset key
+    means the macOS default, which is never "Do Nothing".
+    """
+    try:
+        r = subprocess.run(
+            ["defaults", "read", "com.apple.HIToolbox", "AppleFnUsageType"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False  # can't tell (not macOS) — don't nag
+    if r.returncode != 0:
+        return True
+    try:
+        return int(r.stdout.strip()) != _FN_USAGE_DO_NOTHING
+    except ValueError:
+        return True
+
+
+def open_keyboard_settings() -> None:
+    """Open System Settings → Keyboard, where the Globe key setting lives."""
+    subprocess.run(["open", _KEYBOARD_SETTINGS_URL])
 
 
 def current_statuses() -> dict[str, Status]:

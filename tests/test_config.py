@@ -143,3 +143,12 @@ def test_dictionary_roundtrip(tmp_path, monkeypatch):
     cfg.save()
     loaded = Config.load()
     assert loaded.dictionary == ["Anthropic", "faster-whisper"]
+
+
+def test_onboarded_defaults_to_false():
+    assert Config().onboarded is False
+
+
+def test_post_init_corrects_invalid_onboarded_type():
+    assert Config(onboarded="yes").onboarded is False
+    assert Config(onboarded=True).onboarded is True

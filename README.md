@@ -20,35 +20,62 @@ Inspired by and UI-compatible with [WisperFlow](https://wisprflow.ai/). If you'v
 
 ## Install
 
+Open **Terminal** and paste:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/edisonmoy/wisper/main/install.sh | bash
+```
+
+That's it. In a couple of minutes Wisper is running in your menu bar and a short setup guide
+opens. Nothing else to download or configure first; the installer takes care of:
+
+- **Apple's command line tools.** If they're missing, macOS shows an *Install* dialog. Click it
+  and the installer picks up where it left off.
+- **Python.** It uses a compatible Python if you have one. If not, it fetches a private copy
+  into `~/.wisper` that doesn't touch the rest of your system.
+- **Starting at login,** so Wisper is always ready.
+
+Run the same command again any time to repair or update an install. All installer output is
+logged to `~/.wisper/install.log`.
+
+<details>
+<summary>Prefer to clone it yourself?</summary>
+
 ```bash
 git clone https://github.com/edisonmoy/wisper.git
 cd wisper
 bash install.sh
 ```
 
-The installer sets up a virtual environment, builds `Wisper.app`, and registers it as a login item so it starts automatically.
-Building the app's small native launcher needs `clang` from the Xcode Command Line Tools
-(`xcode-select --install` if you don't have it).
+</details>
 
-### Required permissions
+### First run
 
-On first launch Wisper opens a **Set up Wisper** checklist with one step per permission:
+A four-step guide walks you through everything. Each step turns green the moment it's done,
+with no restarts:
 
-1. **Microphone** — click **Allow** and accept the macOS prompt.
-2. **Accessibility** — click **Open Settings** and turn on the **Wisper** toggle. If it isn't in
-   the list, drag the Wisper icon from the checklist into it.
+1. **Welcome.** What Wisper does, in one screen.
+2. **Permissions.** Click **Allow** for the Microphone, then **Open Settings** and switch on
+   **Wisper** under Accessibility. If it isn't listed, drag the Wisper icon from the guide into
+   the list.
+3. **Your hotkey.** Shows the key to hold (`fn` by default). If your Globe key is set to open
+   emoji or dictation, the guide opens Keyboard settings at the one option to change and turns
+   green once it's fixed.
+4. **Give it a try.** Hold the key, say something, and watch your words appear right in the
+   guide. If the speech model is still downloading for the first time, the guide tells you.
 
-Each step gets a green checkmark as soon as macOS reports it granted — no restart needed. Reopen
-the checklist any time from the menu bar via **Permissions…**.
+Reopen it any time from the menu bar: **Setup Guide…** (or **Permissions…** to jump straight to
+that step).
 
 > **Upgrading from an older version?** Earlier builds started Python from a shell script, so
 > macOS listed the permissions under `python3.11` (or similar). Wisper now ships a native
-> launcher, so it appears as **Wisper** — grant the two permissions once more, then remove the
+> launcher, so it appears as **Wisper**. Grant the two permissions once more, then remove the
 > old `python3.x` entries from the Microphone and Accessibility lists if you like.
 
 ### fn key conflict
 
-If the Globe/fn key opens the emoji picker instead of recording:
+The setup guide checks this for you. If the Globe/fn key still opens the emoji picker instead
+of recording:
 
 > System Settings → Keyboard → "Press Globe key to" → set to **Do Nothing**
 
@@ -110,6 +137,7 @@ The only network connections Wisper makes:
 
 | When | What |
 |---|---|
+| Install | Downloads Wisper from GitHub; only if no compatible Python is found, also uv and a Python build from astral.sh / GitHub |
 | First launch | Downloads the Whisper model from Hugging Face (~75 MB – 1.5 GB depending on model) |
 | AI mode, first use | Downloads the Qwen 2.5 0.5B cleanup model from Hugging Face (~400 MB) |
 | Startup (optional) | Hugging Face makes a lightweight metadata version-check — no audio involved |
@@ -144,8 +172,11 @@ Click the menu bar icon and select **Check for Updates**. Wisper will download a
 ## Uninstall
 
 ```bash
-bash uninstall.sh
+bash ~/.wisper/app/uninstall.sh      # or: bash uninstall.sh from your clone
 ```
+
+It stops Wisper, removes the login item and the app, and asks before deleting your history,
+settings, or downloaded models.
 
 Or manually:
 

@@ -170,3 +170,44 @@ def test_current_statuses():
 )
 def test_all_granted_with_given_statuses(statuses, expected):
     assert permissions.all_granted(statuses) is expected
+
+
+# ----------------------------------------------------------------- globe key
+
+
+def _defaults_result(returncode=0, stdout=""):
+    return MagicMock(returncode=returncode, stdout=stdout)
+
+
+@pytest.mark.parametrize(
+    "result, expected",
+    [
+        (_defaults_result(stdout="0\n"), False),  # Do Nothing
+        (_defaults_result(stdout="2\n"), True),  # Show Emoji & Symbols
+        (_defaults_result(stdout="garbage"), True),
+        (_defaults_result(returncode=1), True),  # never set → macOS default
+    ],
+)
+def test_fn_key_conflict_reads_hitoolbox_setting(result, expected):
+    with patch("permissions.subprocess.run", return_value=result) as run:
+        assert permissions.fn_key_conflict() is expected
+    assert run.call_args.args[0] == [
+        "defaults",
+        "read",
+        "com.apple.HIToolbox",
+        "AppleFnUsageType",
+    ]
+
+
+@pytest.mark.parametrize(
+    "exc", [FileNotFoundError(), permissions.subprocess.TimeoutExpired("x", 2)]
+)
+def test_fn_key_conflict_unknown_when_defaults_unavailable(exc):
+    with patch("permissions.subprocess.run", side_effect=exc):
+        assert permissions.fn_key_conflict() is False
+
+
+def test_open_keyboard_settings():
+    with patch("permissions.subprocess.run") as run:
+        permissions.open_keyboard_settings()
+    run.assert_called_once_with(["open", permissions._KEYBOARD_SETTINGS_URL])

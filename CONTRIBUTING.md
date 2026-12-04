@@ -42,7 +42,7 @@ overlay.py        RecordingOverlay — floating waveform panel
 permissions.py    macOS permission status checks and requests
 launcher.c        Native Wisper.app launcher (spawns Python so permissions show as "Wisper")
 build_app.sh      Compiles launcher.c and builds/signs Wisper.app
-setup_window.py   First-run permission checklist window
+setup_window.py   First-run setup guide (welcome, permissions, hotkey, try it)
 postprocessor.py  PostProcessor — regex + optional MLX text cleanup
 recorder.py       AudioRecorder — sounddevice microphone capture
 transcriber.py    Transcriber — faster-whisper inference wrapper
@@ -50,7 +50,7 @@ updater.py        check_for_updates / install_update — git-based auto-update
 utils.py          format_age — human-readable time formatting
 
 tests/            pytest suite (100% branch coverage)
-install.sh        One-command installer
+install.sh        One-line installer (curl | bash, or run from a clone)
 uninstall.sh      One-command uninstaller
 ```
 

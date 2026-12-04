@@ -28,6 +28,7 @@ from app import (
     _get_input_devices,
     _make_menubar_image,
 )
+from config import Config
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -63,8 +64,10 @@ def wa(tmp_app_dir):
     - live all_granted() / accessibility_status → granted (no real TCC lookups)
     - _send_cmd_v → True (no synthetic keystrokes)
     """
+    setup_window = MagicMock()
+    setup_window.wants_transcript.return_value = False
     with (
-        patch.object(app_mod, "create_setup_window", return_value=MagicMock()),
+        patch.object(app_mod, "create_setup_window", return_value=setup_window),
         # Live check → granted; an explicit status dict is evaluated for real.
         patch.object(
             app_mod,
@@ -552,35 +555,103 @@ def test_refresh_history_clears_old_items(wa):
 # ---------------------------------------------------------------------------
 
 
-def test_check_permissions_silent_when_all_granted(wa):
-    wa._show_setup_pending = False
+def test_check_permissions_silent_when_onboarded_and_granted(wa):
+    wa.config.onboarded = True
+    wa._show_setup_pending = None
     with patch.object(app_mod, "all_granted", return_value=True):
         wa._check_permissions()
-    assert wa._show_setup_pending is False
+    assert wa._show_setup_pending is None
     assert wa._hotkey_label() in wa.status_item.title
 
 
-def test_check_permissions_warns_and_queues_checklist_when_missing(wa):
+def test_check_permissions_first_run_queues_welcome(wa):
+    wa.config.onboarded = False
+    wa._show_setup_pending = None
+    with patch.object(app_mod, "all_granted", return_value=True):
+        wa._check_permissions()
+    assert wa._show_setup_pending == "welcome"
+    assert wa.config.onboarded is False
+
+
+def test_check_permissions_first_run_missing_permissions_still_starts_at_welcome(wa):
+    wa.config.onboarded = False
     with patch.object(app_mod, "all_granted", return_value=False):
         wa._check_permissions()
-    assert wa._show_setup_pending is True
+    assert wa._show_setup_pending == "welcome"
+    assert wa.status_item.title.startswith("⚠")
+
+
+def test_check_permissions_existing_user_skips_welcome(wa, tmp_app_dir):
+    wa.config.onboarded = False
+    wa._show_setup_pending = None
+    wa.db.add("earlier dictation", audio_ms=500, model="base.en", latency_ms=100)
+    with patch.object(app_mod, "all_granted", return_value=True):
+        wa._check_permissions()
+    assert wa._show_setup_pending is None
+    assert wa.config.onboarded is True
+    assert Config.load().onboarded is True
+
+
+def test_check_permissions_warns_and_queues_permissions_when_missing(wa):
+    wa.config.onboarded = True
+    wa._show_setup_pending = None
+    with patch.object(app_mod, "all_granted", return_value=False):
+        wa._check_permissions()
+    assert wa._show_setup_pending == "permissions"
     assert wa.status_item.title.startswith("⚠")
     wa.status_item.callback(wa.status_item)
-    wa.setup_window.show_.assert_called_once_with(None)
+    wa.setup_window.showPage_.assert_called_once_with("permissions")
 
 
-def test_ui_tick_opens_pending_checklist_once(wa):
-    wa._show_setup_pending = True
+def test_ui_tick_opens_pending_setup_page_once(wa):
+    wa._show_setup_pending = "welcome"
     wa._ui_tick(None)
     wa._ui_tick(None)
-    wa.setup_window.show_.assert_called_once_with(None)
-    assert wa._show_setup_pending is False
+    wa.setup_window.showPage_.assert_called_once_with("welcome")
+    assert wa._show_setup_pending is None
 
 
-def test_permissions_menu_item_opens_checklist(wa):
+def test_permissions_menu_item_opens_permissions_page(wa):
     item = next(i for i in wa.menu if getattr(i, "title", None) == "Permissions…")
     item.callback(item)
-    wa.setup_window.show_.assert_called_once_with(None)
+    wa.setup_window.showPage_.assert_called_once_with("permissions")
+
+
+def test_setup_guide_menu_item_opens_welcome_page(wa):
+    item = next(i for i in wa.menu if getattr(i, "title", None) == "Setup Guide…")
+    item.callback(item)
+    wa.setup_window.showPage_.assert_called_once_with("welcome")
+
+
+def test_setup_finished_marks_onboarded(wa, tmp_app_dir):
+    wa._on_setup_finished()
+    assert wa.config.onboarded is True
+    assert Config.load().onboarded is True
+
+
+def test_setup_window_wired_to_app_state():
+    """create_setup_window receives callables that read live app state."""
+    captured = {}
+
+    def fake_create(on_change, **kwargs):
+        captured.update(kwargs, on_change=on_change)
+        m = MagicMock()
+        m.wants_transcript.return_value = False
+        return m
+
+    with (
+        patch.object(app_mod, "create_setup_window", side_effect=fake_create),
+        patch.object(app_mod, "all_granted", return_value=True),
+        patch.object(app_mod, "accessibility_status", return_value="granted"),
+        patch.object(app_mod, "create_recording_overlay", return_value=MagicMock()),
+        patch.object(app_mod.Transcriber, "preload"),
+        patch("app.threading.Timer", return_value=MagicMock()),
+    ):
+        instance = WisperApp()
+    assert captured["hotkey_label"]() == instance._hotkey_label()
+    assert captured["model_ready"]() is False
+    instance.transcriber._model = MagicMock()
+    assert captured["model_ready"]() is True
 
 
 def test_permissions_changed_restarts_hotkey_when_accessibility_turns_on(wa):
@@ -689,6 +760,22 @@ def test_on_fn_up_successful_transcription_pastes_and_saves(wa):
     mock_paste.assert_called_once_with("hello")
     mock_add.assert_called_once()
     assert wa._needs_history_refresh is True
+
+
+def test_on_fn_up_during_setup_practice_shows_text_in_guide_instead_of_pasting(wa):
+    wa.setup_window.wants_transcript.return_value = True
+    with patch.object(wa.recorder, "duration_ms", return_value=1000):
+        with patch.object(wa.recorder, "stop", return_value=np.zeros(16000)):
+            with patch.object(wa.transcriber, "transcribe", return_value="hello"):
+                with patch.object(wa.postprocessor, "clean", return_value="Hello."):
+                    with patch.object(wa, "_paste") as mock_paste:
+                        with patch.object(wa.db, "add") as mock_add:
+                            wa._on_fn_up()
+    mock_paste.assert_not_called()
+    mock_add.assert_not_called()
+    wa.setup_window.performSelectorOnMainThread_withObject_waitUntilDone_.assert_called_once_with(
+        "receiveTranscript:", "Hello.", False
+    )
 
 
 def test_on_fn_up_resets_recording_started_at(wa):

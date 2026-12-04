@@ -219,9 +219,14 @@ class WisperApp(rumps.App):
         # customisation to the first _ui_tick so the run loop has already started.
         self._nsapp_configured = False
 
-        self.setup_window = create_setup_window(self._on_permissions_changed)
+        self.setup_window = create_setup_window(
+            self._on_permissions_changed,
+            on_finish=self._on_setup_finished,
+            hotkey_label=self._hotkey_label,
+            model_ready=lambda: self.transcriber.is_loaded,
+        )
         self._ax_granted = accessibility_status() == "granted"
-        self._show_setup_pending = False
+        self._show_setup_pending: str | None = None  # setup-guide page to open on first tick
 
         self._build_menu()
         self._setup_hotkey()
@@ -311,6 +316,7 @@ class WisperApp(rumps.App):
             self.hotkey_menu,
             self.mic_menu,
             None,
+            rumps.MenuItem("Setup Guide…", callback=self._open_setup_guide),
             rumps.MenuItem("Permissions…", callback=self._open_setup),
             self.update_item,
             rumps.MenuItem("Quit Wisper", callback=self._quit),
@@ -351,8 +357,8 @@ class WisperApp(rumps.App):
             self._nsapp_configured = self._configure_nsapp()
         # Windows can only be brought forward once the run loop is going.
         if self._show_setup_pending:
-            self._show_setup_pending = False
-            self._open_setup()
+            page, self._show_setup_pending = self._show_setup_pending, None
+            self.setup_window.showPage_(page)
         # Quit must happen on the main thread; background install sets this state.
         if self._update_state == "restarting":
             rumps.quit_application()
@@ -448,19 +454,34 @@ class WisperApp(rumps.App):
     # ---------------------------------------------------------- permissions
 
     def _check_permissions(self):
-        """On launch, open the setup checklist if any permission is still missing."""
-        if all_granted():
+        """On launch, open the setup guide for new users or when a permission is missing."""
+        granted = all_granted()
+        if not self.config.onboarded:
+            if granted and self.db.get_recent(1):
+                # Used Wisper before the setup guide existed — don't greet them again.
+                self._on_setup_finished()
+            else:
+                logger.info("First run; showing setup guide")
+                self._show_setup_pending = "welcome"
+        if granted:
             return
-        logger.warning("Permissions missing; showing setup checklist")
+        logger.warning("Permissions missing; showing setup guide")
         self._show_permission_warning()
-        self._show_setup_pending = True
+        self._show_setup_pending = self._show_setup_pending or "permissions"
+
+    def _on_setup_finished(self):
+        self.config.onboarded = True
+        self.config.save()
 
     def _show_permission_warning(self):
         self.status_item.title = "⚠ Finish setup — grant permissions"
         self.status_item.set_callback(self._open_setup)
 
     def _open_setup(self, _sender=None):
-        self.setup_window.show_(None)
+        self.setup_window.showPage_("permissions")
+
+    def _open_setup_guide(self, _sender=None):
+        self.setup_window.showPage_("welcome")
 
     def _on_permissions_changed(self, statuses: dict[str, str]):
         """Called on the main thread by the checklist whenever a status flips."""
@@ -635,6 +656,12 @@ class WisperApp(rumps.App):
             return
 
         text = self.postprocessor.clean(text)
+        if self.setup_window.wants_transcript():
+            # Practice run in the setup guide: show it there instead of pasting.
+            self.setup_window.performSelectorOnMainThread_withObject_waitUntilDone_(
+                "receiveTranscript:", text, False
+            )
+            return
         self._paste(text)
         self.db.add(text, audio_ms=audio_ms, model=self.config.model, latency_ms=latency_ms)
         self._needs_history_refresh = True

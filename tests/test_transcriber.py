@@ -226,3 +226,12 @@ def test_empty_hotwords_string_becomes_none():
         t.transcribe(np.zeros(100, dtype="float32"), hotwords="")
     kwargs = mock.transcribe.call_args[1]
     assert kwargs.get("hotwords") is None
+
+
+def test_is_loaded_tracks_model_presence():
+    t = Transcriber("base.en")
+    assert t.is_loaded is False
+    t._model = MagicMock()
+    assert t.is_loaded is True
+    t.set_model("tiny.en")
+    assert t.is_loaded is False

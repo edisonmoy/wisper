@@ -13,6 +13,11 @@ class Transcriber:
         """Load model in background so first use isn't slow."""
         threading.Thread(target=self._ensure_loaded, daemon=True).start()
 
+    @property
+    def is_loaded(self) -> bool:
+        """True once the model is downloaded and in memory (first launch downloads it)."""
+        return self._model is not None
+
     def transcribe(self, audio: np.ndarray, hotwords: str = "") -> str:
         self._ensure_loaded()
         # .en models only understand English; multilingual models auto-detect.

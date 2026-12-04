@@ -2,6 +2,22 @@
 
 All notable changes to Wisper are documented here.
 
+## [Unreleased]
+
+### Added
+- One-line installer: `curl -fsSL …/install.sh | bash`. It installs Apple's command line tools
+  if needed, finds a compatible Python or fetches a private one with uv, shows step-by-step
+  progress, logs to `~/.wisper/install.log`, and is safe to re-run to update or repair.
+- First-run setup guide (Welcome → Permissions → Hotkey → Try it) replaces the permission
+  checklist. It detects the Globe-key emoji/dictation conflict and includes a practice box
+  that shows your first dictation live, with speech-model download status.
+- **Setup Guide…** menu item.
+
+### Fixed
+- Installer no longer picks macOS's built-in Python 3.9, which Wisper can't run on.
+- `uninstall.sh` prompts crashed on macOS's built-in bash 3.2.
+- Centered labels in the setup window were right-aligned.
+
 ## [1.0.0] — 2026-05-29
 
 Initial production release.
