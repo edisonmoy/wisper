@@ -220,7 +220,7 @@ def test_first_run_happy_path(mac):
     snap(mac, "mic-prompt")
     mac.os.click_allow_in_mic_prompt()
     tick(mac)
-    assert "Now say something to check it works" in screen(mac)
+    assert "Say something to test it" in screen(mac)
     meter = next(v for v in mac.appkit.views if v.kind == "meter")
     assert meter.on_screen()
     assert mac.sound.open_stream is not None  # actually listening
@@ -273,7 +273,7 @@ def test_first_run_happy_path(mac):
     assert not panel.visible
     assert win.key  # back in the setup guide
     assert win.origin == guide_home  # …which slid aside for the card and is back in place
-    assert "You're all set" in screen(mac)
+    assert "All set" in screen(mac)
     assert mac.appkit.button(win, "Continue").props["enabled"]
     assert wisper.hotkey is not hotkey_before  # listener restarted with Accessibility on
     assert not wisper.status_item.title.startswith("⚠")
@@ -336,7 +336,7 @@ def test_switch_on_but_stale_entry_offers_reset(mac):
     tick(mac, 10)
     assert "Waiting for you to switch on Wisper" in screen(mac)
     tick(mac, 11)  # > 20 s and still not trusted
-    assert "macOS may be holding an old entry" in screen(mac)
+    assert "macOS may have a stale entry" in screen(mac)
     snap(mac, "accessibility-stale")
     click(mac, "Reset & Retry")
     assert ["reset", "Accessibility", "com.wisper.app"] in mac.os.tccutil_calls
@@ -362,7 +362,7 @@ def test_mic_previously_denied_goes_through_settings_card(mac):
     tick(mac)
     assert "Wisper is on ✓" in screen(mac, "panel")
     run_delayed(mac)
-    assert "Now say something to check it works" in screen(mac)
+    assert "Say something to test it" in screen(mac)
 
 
 def test_silent_mic_points_to_sound_settings(mac):
@@ -371,7 +371,7 @@ def test_silent_mic_points_to_sound_settings(mac):
     click(mac, "Get started")
     mac.sound.speak(rms=0.0)
     tick(mac, 8)
-    assert "it's silent on MacBook Pro Microphone" in screen(mac)
+    assert "Can't hear anything on MacBook Pro Microphone" in screen(mac)
     snap(mac, "mic-silent")
     click(mac, "Sound Settings")
     assert "sound" in mac.os.settings_pane

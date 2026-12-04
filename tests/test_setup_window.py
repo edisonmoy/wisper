@@ -321,7 +321,7 @@ def test_mic_granted_starts_live_check_and_meter(ctl, statuses, env):
     selectors = [c.args[2] for c in schedule.call_args_list]
     assert "meterTick:" in selectors
     ctl._meter.setHidden_.assert_called_with(False)
-    assert "say something" in ctl._row_states["mic"].detail
+    assert "Say something" in ctl._row_states["mic"].detail
 
 
 def test_meter_tick_drives_meter_until_voice_heard(ctl, statuses):

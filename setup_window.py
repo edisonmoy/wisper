@@ -63,12 +63,9 @@ _BADGE_PT = 20.0
 
 PAGES = ("welcome", "permissions", "hotkey", "try")
 
-_INTRO = "Two switches so Wisper can hear you and type for you. Takes about a minute."
-_ALL_SET = "You're all set — both permissions are on and working."
-_PRIVACY = (
-    "Private by design: Wisper only listens while you hold your hotkey, and everything "
-    "is transcribed right here on your Mac. Nothing is uploaded."
-)
+_INTRO = "So Wisper can hear you and type for you. Takes a minute."
+_ALL_SET = "All set — both are on and working."
+_PRIVACY = "Private by design: Wisper only listens while you hold the key, all on your Mac."
 
 # Permission rows: (key, title)
 _STEPS = [("mic", "Microphone"), ("ax", "Accessibility")]
@@ -110,7 +107,7 @@ def mic_row_state(status, heard_on, monitor) -> RowState:
         return RowState(
             "exclamationmark.circle.fill",
             "warn",
-            "Allowed, but the microphone wouldn't start. Is one connected?",
+            "The microphone wouldn't start. Is one connected?",
             "Try Again",
             "retry",
         )
@@ -118,13 +115,12 @@ def mic_row_state(status, heard_on, monitor) -> RowState:
         return RowState(
             "exclamationmark.circle.fill",
             "warn",
-            f"Allowed, but it's silent on {monitor.device_name()}. Pick the right mic "
-            "or turn up the input level.",
+            f"Can't hear anything on {monitor.device_name()}. Check your input.",
             "Sound Settings",
             "sound",
         )
     if monitor.running:
-        return RowState("waveform", "wait", "Allowed. Now say something to check it works…")
+        return RowState("waveform", "wait", "Allowed. Say something to test it…")
     return RowState("checkmark.circle.fill", "ok", "Allowed.")
 
 
@@ -138,7 +134,7 @@ def ax_row_state(status, requested_at, now, can_reset) -> RowState:
         return RowState(
             "2.circle",
             "todo",
-            "So Wisper can notice your hotkey and paste text. You'll flip one switch.",
+            "So Wisper can see your hotkey and paste. One switch.",
             "Open Settings",
             "settings",
         )
@@ -146,15 +142,14 @@ def ax_row_state(status, requested_at, now, can_reset) -> RowState:
         return RowState(
             "exclamationmark.circle.fill",
             "warn",
-            "Switched it on and still waiting? macOS may be holding an old entry "
-            "for Wisper — a reset clears it.",
+            "Still waiting? macOS may have a stale entry — a reset clears it.",
             "Reset & Retry",
             "reset",
         )
     return RowState(
         "hourglass",
         "wait",
-        "Waiting for you to switch on Wisper in System Settings…",
+        "Waiting for you to switch on Wisper…",
         "Show Me Again",
         "settings",
     )
@@ -341,9 +336,7 @@ class SetupWindowController(NSObject):
     @objc.python_method
     def _build_permissions(self, page):
         _place(page, _label("Two quick permissions", 22, bold=True), PAD, 48, WIN_W - 2 * PAD, 30)
-        self._intro = _place(
-            page, _label(_INTRO, 13, secondary=True, lines=2), PAD, 82, WIN_W - 2 * PAD, 36
-        )
+        self._intro = _place(page, _label(_INTRO, 13, secondary=True), PAD, 84, WIN_W - 2 * PAD, 18)
 
         badge_config = NSImageSymbolConfiguration.configurationWithPointSize_weight_(_BADGE_PT, 0.0)
         inner = PAD + 16  # left edge of a card's contents
@@ -376,7 +369,7 @@ class SetupWindowController(NSObject):
         _place(page, lock, PAD + 4, 354, 14, 14)
         _place(
             page,
-            _label(_PRIVACY, 11, secondary=True, lines=2),
+            _label(_PRIVACY, 11, secondary=True),
             PAD + 24,
             352,
             WIN_W - 2 * PAD - 24,
@@ -389,8 +382,8 @@ class SetupWindowController(NSObject):
         _place(
             page,
             _label(
-                "Hold it, talk, let go — Wisper types it wherever your cursor is. "
-                "You can change the key anytime from the menu bar.",
+                "Talk while you hold it — your words appear at your cursor. "
+                "Change it anytime from the menu bar.",
                 13,
                 secondary=True,
                 lines=3,
@@ -630,10 +623,7 @@ class SetupWindowController(NSObject):
         elif page == "try":
             self._got_transcript = False
             self._transcript_box.setStringValue_("")
-            self._try_hint.setStringValue_(
-                f"Hold {hotkey} and say something — like "
-                "“Hey, this is way faster than typing.” Let go when you're done."
-            )
+            self._try_hint.setStringValue_(f"Hold {hotkey}, say something, then let go.")
             self._model_is_ready = None  # force the status line to redraw
 
     @objc.python_method
@@ -727,8 +717,7 @@ class SetupWindowController(NSObject):
             row["badge"].setContentTintColor_(NSColor.systemOrangeColor())
             row["title"].setStringValue_("One quick fix")
             row["detail"].setStringValue_(
-                "Pressing 🌐 fn opens emoji or dictation. In Keyboard settings, set "
-                "“Press 🌐 key to” → “Do Nothing”."
+                "🌐 fn also opens emoji or dictation. Set “Press 🌐 key to” → “Do Nothing”."
             )
         else:
             row["badge"].setImage_(_symbol("checkmark.circle.fill"))
