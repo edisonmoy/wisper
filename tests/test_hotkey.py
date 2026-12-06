@@ -350,3 +350,42 @@ def test_ptt_on_start_exception_rolls_back_recording(ptt):
     time.sleep(0.15)
     assert ptt._recording is False
     assert ptt._busy is False
+
+
+# ------------------------------------------------------------------ pynput priming
+
+
+def test_prime_pynput_caches_keycode_context(monkeypatch):
+    """On macOS the layout lookup runs once, then every listener reuses the result."""
+    import contextlib
+    import sys
+    import types
+
+    from hotkey import _prime_pynput_keycode_context
+
+    calls = []
+
+    @contextlib.contextmanager
+    def keycode_context():
+        calls.append(1)
+        yield ("layout", "data")
+
+    darwin = types.ModuleType("pynput.keyboard._darwin")
+    darwin.keycode_context = keycode_context
+    monkeypatch.setitem(sys.modules, "pynput.keyboard._darwin", darwin)
+    monkeypatch.setattr(keyboard, "_darwin", darwin, raising=False)
+
+    _prime_pynput_keycode_context()
+    assert calls == [1]
+    with darwin.keycode_context() as first, darwin.keycode_context() as second:
+        assert first == second == ("layout", "data")
+    assert calls == [1]  # never looked up again
+
+
+def test_prime_pynput_skips_without_darwin_backend(monkeypatch):
+    import sys
+
+    from hotkey import _prime_pynput_keycode_context
+
+    monkeypatch.setitem(sys.modules, "pynput.keyboard._darwin", None)  # import fails
+    _prime_pynput_keycode_context()  # no error
