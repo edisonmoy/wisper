@@ -29,7 +29,7 @@ from permissions import accessibility_status, all_granted
 from postprocessor import PostProcessor
 from recorder import AudioRecorder
 from setup_window import create_setup_window
-from single_instance import acquire_instance_lock
+from single_instance import acquire_instance_lock, stop_other_instances
 from transcriber import Transcriber
 from updater import check_for_updates, install_update
 from utils import format_age
@@ -746,6 +746,7 @@ class WisperApp(rumps.App):
             self._pending_restore = PendingRestore(
                 saved_items, change_count, time.monotonic() + CLIPBOARD_RESTORE_DELAY_S
             )
+        logger.info("Pasted %d chars (pid %d)", len(text), os.getpid())
         if not pasted:
             logger.error("Paste failed: Accessibility permission not granted")
             self._notify("Paste failed", "Could not paste text — check Accessibility permission")
@@ -851,6 +852,7 @@ def main() -> int:
     if lock is None:
         logger.warning("Another Wisper is already running; exiting")
         return 0
+    stop_other_instances()
     WisperApp().run()
     return 0
 
