@@ -336,27 +336,71 @@ def test_ui_tick_refreshes_history_when_flagged(wa):
     assert wa._needs_history_refresh is False
 
 
-def test_ui_tick_restores_clipboard_when_pending_and_not_pasting(wa):
+def _pending(change_count=7, due_at=0.0, items=None):
+    return app_mod.PendingRestore(items or [{"text/plain": b"hello"}], change_count, due_at)
+
+
+def _tick(wa):
     wa._nsapp_configured = True
     wa._update_state = None
-    wa._pasting = False
-    wa._pending_restore = [{"text/plain": b"hello"}]
+    with patch.object(wa, "_watchdog"):
+        wa._ui_tick(None)
+
+
+def test_ui_tick_restores_clipboard_once_due(wa):
+    wa._mock_appkit.NSPasteboard.generalPasteboard.return_value.changeCount.return_value = 7
+    wa._pending_restore = _pending()
     with patch.object(wa, "_restore_clipboard") as mock_restore:
-        with patch.object(wa, "_watchdog"):
-            wa._ui_tick(None)
-    mock_restore.assert_called_once()
+        _tick(wa)
+    mock_restore.assert_called_once_with([{"text/plain": b"hello"}])
     assert wa._pending_restore is None
 
 
-def test_ui_tick_skips_restore_when_pasting(wa):
-    wa._nsapp_configured = True
-    wa._update_state = None
-    wa._pasting = True
-    wa._pending_restore = [{"text/plain": b"hello"}]
+def test_ui_tick_waits_until_paste_has_landed(wa):
+    """Restoring before the target app reads the clipboard pastes the old contents."""
+    wa._pending_restore = _pending(due_at=time.monotonic() + 60)
     with patch.object(wa, "_restore_clipboard") as mock_restore:
-        with patch.object(wa, "_watchdog"):
-            wa._ui_tick(None)
+        _tick(wa)
     mock_restore.assert_not_called()
+    assert wa._pending_restore is not None
+
+
+def test_ui_tick_skips_restore_while_paste_in_progress(wa):
+    wa._pending_restore = _pending()
+    with wa._paste_lock:
+        with patch.object(wa, "_restore_clipboard") as mock_restore:
+            _tick(wa)
+    mock_restore.assert_not_called()
+    assert wa._pending_restore is not None
+
+
+def test_ui_tick_skips_restore_replaced_by_newer_paste(wa):
+    """A paste that finished between the check and taking the lock wins."""
+    newer = _pending(change_count=8)
+    wa._pending_restore = _pending()
+
+    class _SwapLock:
+        def acquire(self, blocking=True):
+            wa._pending_restore = newer
+            return True
+
+        def release(self):
+            pass
+
+    wa._paste_lock = _SwapLock()
+    with patch.object(wa, "_restore_clipboard") as mock_restore:
+        _tick(wa)
+    mock_restore.assert_not_called()
+    assert wa._pending_restore is newer
+
+
+def test_ui_tick_does_not_clobber_clipboard_changed_after_paste(wa):
+    wa._mock_appkit.NSPasteboard.generalPasteboard.return_value.changeCount.return_value = 9
+    wa._pending_restore = _pending(change_count=7)
+    with patch.object(wa, "_restore_clipboard") as mock_restore:
+        _tick(wa)
+    mock_restore.assert_not_called()
+    assert wa._pending_restore is None
 
 
 # ---------------------------------------------------------------------------
@@ -476,11 +520,9 @@ def test_emergency_reset_forces_hotkey_reset(wa):
 def test_emergency_reset_clears_state_flags(wa):
     wa._recording_started_at = 123.0
     wa._mismatch_ticks = 5
-    wa._pasting = True
     wa._emergency_reset()
     assert wa._recording_started_at is None
     assert wa._mismatch_ticks == 0
-    assert wa._pasting is False
 
 
 def test_emergency_reset_updates_status_title(wa):
@@ -812,11 +854,77 @@ def test_paste_calls_pbcopy(wa):
     assert any(c[0] == "pbcopy" for c in calls)
 
 
-def test_paste_clears_pasting_flag_after_completion(wa):
+def test_paste_releases_lock_after_completion(wa):
     wa._mock_appkit.NSPasteboard.generalPasteboard.return_value.pasteboardItems.return_value = []
     with patch("app.subprocess.run", return_value=MagicMock(returncode=0)):
         wa._paste("test")
-    assert wa._pasting is False
+    assert not wa._paste_lock.locked()
+
+
+def test_paste_schedules_restore_after_delay_with_own_change_count(wa):
+    pb = wa._mock_appkit.NSPasteboard.generalPasteboard.return_value
+    pb.pasteboardItems.return_value = []
+    pb.changeCount.return_value = 42
+    before = time.monotonic()
+    with patch("app.subprocess.run", return_value=MagicMock(returncode=0)):
+        wa._paste("test")
+    assert wa._pending_restore.change_count == 42
+    assert wa._pending_restore.due_at >= before + app_mod.CLIPBOARD_RESTORE_DELAY_S
+
+
+def test_back_to_back_pastes_keep_users_original_clipboard(wa):
+    """Second dictation before the first restore ran: the clipboard still holds
+    dictation #1. It must not be saved as "the user's clipboard", or it gets
+    restored and pasted again later."""
+    pb = wa._mock_appkit.NSPasteboard.generalPasteboard.return_value
+    pb.changeCount.return_value = 7
+    wa._pending_restore = _pending(change_count=7, items=[{"t": b"user's own"}])
+    pb.pasteboardItems.return_value = [MagicMock()]  # would be dictation #1
+    with patch("app.subprocess.run", return_value=MagicMock(returncode=0)):
+        wa._paste("dictation 2")
+    assert wa._pending_restore.items == [{"t": b"user's own"}]
+    pb.pasteboardItems.assert_not_called()
+
+
+def test_paste_resnapshots_if_user_copied_since_previous_paste(wa):
+    pb = wa._mock_appkit.NSPasteboard.generalPasteboard.return_value
+    pb.changeCount.return_value = 9
+    wa._pending_restore = _pending(change_count=7, items=[{"t": b"stale"}])
+    item = MagicMock()
+    item.types.return_value = ["t"]
+    item.dataForType_.return_value = b"freshly copied"
+    pb.pasteboardItems.return_value = [item]
+    with patch("app.subprocess.run", return_value=MagicMock(returncode=0)):
+        wa._paste("dictation 2")
+    assert wa._pending_restore.items == [{"t": b"freshly copied"}]
+
+
+def test_concurrent_pastes_do_not_interleave(wa):
+    """Two transcriptions finishing together must each paste their own text."""
+    wa._mock_appkit.NSPasteboard.generalPasteboard.return_value.pasteboardItems.return_value = []
+    clipboard = {"text": ""}
+    pasted = []
+    first_copied = threading.Event()
+
+    def fake_run(cmd, input=None, check=False):
+        clipboard["text"] = input.decode()
+        if input == b"A":
+            first_copied.set()
+            time.sleep(0.05)  # give B every chance to slip in here
+        return MagicMock(returncode=0)
+
+    def fake_cmd_v():
+        pasted.append(clipboard["text"])
+        return True
+
+    with patch("app.subprocess.run", side_effect=fake_run):
+        with patch("app._send_cmd_v", side_effect=fake_cmd_v):
+            t = threading.Thread(target=wa._paste, args=("A",))
+            t.start()
+            first_copied.wait(1)
+            wa._paste("B")
+            t.join()
+    assert pasted == ["A", "B"]
 
 
 def test_paste_sets_pending_restore(wa):
@@ -838,7 +946,7 @@ def test_paste_snapshots_nonempty_clipboard_items(wa):
     with patch("app.subprocess.run", return_value=MagicMock(returncode=0)):
         wa._paste("new text")
 
-    assert wa._pending_restore == [{"public.utf8-plain-text": b"previous text"}]
+    assert wa._pending_restore.items == [{"public.utf8-plain-text": b"previous text"}]
 
 
 def test_paste_skips_types_with_no_data(wa):
@@ -857,7 +965,7 @@ def test_paste_skips_types_with_no_data(wa):
     with patch("app.subprocess.run", return_value=MagicMock(returncode=0)):
         wa._paste("new text")
 
-    assert wa._pending_restore == [{"public.utf8-plain-text": b"text"}]
+    assert wa._pending_restore.items == [{"public.utf8-plain-text": b"text"}]
 
 
 def test_paste_skips_items_where_all_types_have_no_data(wa):
@@ -872,7 +980,7 @@ def test_paste_skips_items_where_all_types_have_no_data(wa):
     with patch("app.subprocess.run", return_value=MagicMock(returncode=0)):
         wa._paste("new text")
 
-    assert wa._pending_restore == []
+    assert wa._pending_restore.items == []
 
 
 # ---------------------------------------------------------------------------

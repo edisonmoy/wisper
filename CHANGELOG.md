@@ -19,6 +19,11 @@ All notable changes to Wisper are documented here.
 - `reset_setup.sh` puts Wisper back to first-run state (permissions and/or guide) for testing.
 
 ### Fixed
+- Dictation sometimes pasted twice. The clipboard was restored on the next 0.3 s UI tick, which
+  could run before a slow app had read the ⌘V, and a second dictation before that restore saved
+  the first one as "your clipboard" and pasted it again later. Two transcriptions finishing
+  together could also both paste the second. Pastes now run one at a time, the restore waits 1 s,
+  and the restore is skipped if something else was copied in between.
 - Installer no longer picks macOS's built-in Python 3.9, which Wisper can't run on.
 - `uninstall.sh` prompts crashed on macOS's built-in bash 3.2.
 - Centered labels in the setup window were right-aligned.

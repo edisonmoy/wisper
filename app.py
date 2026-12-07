@@ -36,6 +36,11 @@ from utils import format_age
 logger = logging.getLogger("wisper")
 
 MIN_AUDIO_MS = 300  # ignore taps shorter than this
+# How long to leave the dictated text on the clipboard before putting the
+# user's own clipboard back. The synthetic ⌘V is delivered asynchronously, and
+# a busy app (Electron, browsers) can take a few hundred ms to read the
+# clipboard; restoring sooner makes it paste the old contents instead.
+CLIPBOARD_RESTORE_DELAY_S = 1.0
 VERSION = "1.0.0"
 
 # Type alias for the update state machine value.
@@ -121,6 +126,20 @@ def _make_menubar_image():
 _KVK_ANSI_V = 9
 
 
+def _snapshot_pasteboard(pb) -> list[dict[str, bytes]]:
+    """Copy every item on the pasteboard (all types, including images) as raw bytes."""
+    saved_items: list[dict[str, bytes]] = []
+    for item in pb.pasteboardItems() or []:
+        saved_data: dict[str, bytes] = {}
+        for ptype in item.types():
+            data = item.dataForType_(ptype)
+            if data:
+                saved_data[ptype] = bytes(data)
+        if saved_data:
+            saved_items.append(saved_data)
+    return saved_items
+
+
 def _send_cmd_v() -> bool:
     """Post a synthetic ⌘V to the frontmost app.
 
@@ -140,6 +159,14 @@ def _send_cmd_v() -> bool:
         Quartz.CGEventSetFlags(event, Quartz.kCGEventFlagMaskCommand)
         Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
     return True
+
+
+class PendingRestore(NamedTuple):
+    """Clipboard contents to put back once a paste has landed."""
+
+    items: list[dict[str, bytes]]
+    change_count: int  # NSPasteboard changeCount right after our own write
+    due_at: float  # time.monotonic() after which the restore may run
 
 
 class UpdateManager:
@@ -205,8 +232,9 @@ class WisperApp(rumps.App):
 
         # Flags set by background threads; consumed by main-thread _ui_tick.
         self._needs_history_refresh = False
-        self._pending_restore: list[dict[str, bytes]] | None = None
-        self._pasting = False  # blocks _ui_tick restore during pbcopy→cmd+v window
+        self._pending_restore: PendingRestore | None = None
+        # Serialises pastes with each other and with the main-thread restore.
+        self._paste_lock = threading.Lock()
 
         # Watchdog state
         self._recording_started_at: float | None = None
@@ -368,12 +396,32 @@ class WisperApp(rumps.App):
             self._needs_history_refresh = False
             self._refresh_history()
         self._sync_update_item()
-        # Clipboard restore must happen on the main thread (NSPasteboard requirement).
-        # Skip if _pasting is True — the background thread is between pbcopy and cmd+v.
-        if self._pending_restore is not None and not self._pasting:
-            self._restore_clipboard(self._pending_restore)
-            self._pending_restore = None
+        self._maybe_restore_clipboard()
         self._watchdog()
+
+    def _maybe_restore_clipboard(self):
+        """Put the user's clipboard back once the last paste has had time to land.
+
+        Runs on the main thread (NSPasteboard writes require it).
+        """
+        pending = self._pending_restore
+        if pending is None or time.monotonic() < pending.due_at:
+            return
+        # A paste is in progress on a background thread; try again next tick.
+        if not self._paste_lock.acquire(blocking=False):
+            return
+        try:
+            if self._pending_restore is not pending:
+                return
+            self._pending_restore = None
+            pb = AppKit.NSPasteboard.generalPasteboard()
+            if pb.changeCount() != pending.change_count:
+                # Something else was copied since our paste (the user, or a
+                # history re-copy); don't clobber it.
+                return
+            self._restore_clipboard(pending.items)
+        finally:
+            self._paste_lock.release()
 
     def _restore_clipboard(self, saved_items: list[dict[str, bytes]]):
         try:
@@ -419,7 +467,6 @@ class WisperApp(rumps.App):
         self.hotkey.force_reset()
         self._recording_started_at = None
         self._mismatch_ticks = 0
-        self._pasting = False
         self.status_item.title = self._idle_title()
         self.overlay.performSelectorOnMainThread_withObject_waitUntilDone_("hide:", None, False)
 
@@ -674,32 +721,33 @@ class WisperApp(rumps.App):
         rumps.notification("Wisper", title, body, sound=False)
 
     def _paste(self, text: str):
-        # Snapshot the full clipboard (all types, including images) as raw bytes.
-        # Reading NSPasteboard is safe from any thread; writing requires main thread,
-        # so the restore is deferred to _ui_tick via _pending_restore.
-        pb = AppKit.NSPasteboard.generalPasteboard()
-        saved_items: list[dict[str, bytes]] = []
-        for item in pb.pasteboardItems() or []:
-            saved_data: dict[str, bytes] = {}
-            for ptype in item.types():
-                data = item.dataForType_(ptype)
-                if data:
-                    saved_data[ptype] = bytes(data)
-            if saved_data:
-                saved_items.append(saved_data)
+        # Held for the whole write→⌘V sequence so two transcriptions finishing
+        # together can't interleave (A copied, B copied, ⌘V, ⌘V pastes B twice),
+        # and so the main-thread restore can't run in the middle of it.
+        with self._paste_lock:
+            pb = AppKit.NSPasteboard.generalPasteboard()
+            pending, self._pending_restore = self._pending_restore, None
+            if pending is not None and pb.changeCount() == pending.change_count:
+                # The previous paste hasn't been restored yet, so the clipboard
+                # still holds that dictation. Carry the user's real clipboard
+                # forward rather than snapshotting our own text — otherwise the
+                # old dictation becomes "the user's clipboard" and gets pasted
+                # again later.
+                saved_items = pending.items
+            else:
+                saved_items = _snapshot_pasteboard(pb)
 
-        # Guard the pbcopy→cmd+v window so _ui_tick won't restore a stale
-        # clipboard snapshot from a previous transcription in between them.
-        self._pasting = True
-        self._pending_restore = None  # discard any unprocessed previous restore
-        subprocess.run(["pbcopy"], input=text.encode(), check=True)
-        if not _send_cmd_v():
+            subprocess.run(["pbcopy"], input=text.encode(), check=True)
+            change_count = pb.changeCount()
+            pasted = _send_cmd_v()
+            # Reading NSPasteboard is safe from any thread; writing requires the
+            # main thread, so the restore is deferred to _ui_tick.
+            self._pending_restore = PendingRestore(
+                saved_items, change_count, time.monotonic() + CLIPBOARD_RESTORE_DELAY_S
+            )
+        if not pasted:
             logger.error("Paste failed: Accessibility permission not granted")
             self._notify("Paste failed", "Could not paste text — check Accessibility permission")
-        # Set restore payload before clearing the flag so _ui_tick always sees
-        # both fields in a consistent state (Python GIL makes each assignment atomic).
-        self._pending_restore = saved_items
-        self._pasting = False
 
     def _recopy(self, text: str):
         subprocess.run(["pbcopy"], input=text.encode(), check=True)
