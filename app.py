@@ -29,6 +29,7 @@ from permissions import accessibility_status, all_granted
 from postprocessor import PostProcessor
 from recorder import AudioRecorder
 from setup_window import create_setup_window
+from single_instance import acquire_instance_lock
 from transcriber import Transcriber
 from updater import check_for_updates, install_update
 from utils import format_age
@@ -844,5 +845,15 @@ class WisperApp(rumps.App):
         rumps.quit_application()
 
 
-if __name__ == "__main__":  # pragma: no cover
+def main() -> int:
+    # Held (and referenced) until the process exits; see single_instance.py.
+    lock = acquire_instance_lock(APP_DIR / "wisper.lock")
+    if lock is None:
+        logger.warning("Another Wisper is already running; exiting")
+        return 0
     WisperApp().run()
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())

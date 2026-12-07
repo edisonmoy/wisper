@@ -19,6 +19,9 @@ All notable changes to Wisper are documented here.
 - `reset_setup.sh` puts Wisper back to first-run state (permissions and/or guide) for testing.
 
 ### Fixed
+- Dictation pasted twice when two copies of Wisper were running. The login agent starts Wisper
+  in a way macOS doesn't track, so opening Wisper.app again started a second copy, and both
+  pasted every dictation. A second copy now exits right away.
 - Dictation sometimes pasted twice. The clipboard was restored on the next 0.3 s UI tick, which
   could run before a slow app had read the ⌘V, and a second dictation before that restore saved
   the first one as "your clipboard" and pasted it again later. Two transcriptions finishing
