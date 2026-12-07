@@ -175,7 +175,20 @@ if [[ ! -f "$dir/assets/wisper.icns" ]]; then
 fi
 run "Building Wisper.app" bash "$dir/build_app.sh" --if-changed
 
-# ------------------------------------------- 7. Start now and at every login
+# ------------------------------------------------ 7. Only one Wisper
+# Every running copy pastes every dictation, so a leftover one (an old
+# Homebrew install, an older clone's login item) makes each paste twice.
+launchctl unload "$PLIST" >> "$LOG" 2>&1 || true
+local line
+while IFS= read -r line; do
+    case "$line" in
+        "") ;;
+        WARN:*) printf "  ${YELLOW}•${RESET} %s\n" "${line#WARN: }" ;;
+        *) ok "$line" ;;
+    esac
+done < <(bash "$dir/remove_other_copies.sh" 2>> "$LOG")
+
+# ------------------------------------------- 8. Start now and at every login
 local launcher="$dir/Wisper.app/Contents/MacOS/Wisper"
 xml_escape() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
 mkdir -p "$(dirname "$PLIST")"
@@ -200,7 +213,6 @@ cat > "$PLIST" <<EOF
 </dict>
 </plist>
 EOF
-launchctl unload "$PLIST" >> "$LOG" 2>&1 || true
 run "Starting Wisper (and at every login)" launchctl load "$PLIST"
 
 # ----------------------------------------------------------------- Done

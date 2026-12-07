@@ -23,6 +23,8 @@ All notable changes to Wisper are documented here.
   in a way macOS doesn't track, so opening Wisper.app again started a second copy, and both
   pasted every dictation. A second copy now exits right away, and on startup Wisper stops any
   copies left running from older builds (which don't know to step aside).
+- The installer now removes other copies of Wisper before starting it: an old Homebrew install
+  (`brew uninstall wisper`), login items from older installs, and copies still running.
 - Dictation sometimes pasted twice. The clipboard was restored on the next 0.3 s UI tick, which
   could run before a slow app had read the ⌘V, and a second dictation before that restore saved
   the first one as "your clipboard" and pasted it again later. Two transcriptions finishing
