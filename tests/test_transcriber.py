@@ -90,6 +90,15 @@ def test_multiple_segments_joined_with_space():
     assert result == "hello world"
 
 
+def test_segments_with_leading_space_no_double_space():
+    """Whisper segments start with a space; a pause between them must not add a gap."""
+    t = Transcriber("base.en")
+    mock = _mock_whisper([_Seg(" hello there."), _Seg("  "), _Seg(" How are you?")])
+    with _patch_fw(mock):
+        result = t.transcribe(np.zeros(100, dtype="float32"))
+    assert result == "hello there. How are you?"
+
+
 def test_empty_segments_returns_empty_string():
     t = Transcriber("base.en")
     mock = _mock_whisper([])

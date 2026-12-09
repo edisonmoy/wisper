@@ -34,7 +34,10 @@ class Transcriber:
             # placeholder text into output when the audio doesn't match).
             hotwords=hotwords or None,
         )
-        return " ".join(seg.text for seg in segments).strip()
+        # Each segment carries its own leading space (" hello"), and a pause in
+        # speech starts a new segment, so joining raw texts with " " doubles
+        # the gap. Normalise all whitespace runs to a single space.
+        return " ".join(word for seg in segments for word in seg.text.split())
 
     def set_model(self, model_name: str):
         with self._lock:
