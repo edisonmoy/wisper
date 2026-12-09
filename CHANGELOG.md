@@ -18,7 +18,12 @@ All notable changes to Wisper are documented here.
   fix appears if the Accessibility switch is on but not taking effect.
 - `reset_setup.sh` puts Wisper back to first-run state (permissions and/or guide) for testing.
 
+### Changed
+- Dictionary: removed **Clear Dictionary**. Each entry now has its own **Remove** item, so a
+  stray click on an entry no longer deletes it.
+
 ### Fixed
+- Pauses in speech no longer add extra spaces between words.
 - Dictation pasted twice when two copies of Wisper were running. The login agent starts Wisper
   in a way macOS doesn't track, so opening Wisper.app again started a second copy, and both
   pasted every dictation. A second copy now exits right away.

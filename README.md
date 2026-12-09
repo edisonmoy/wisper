@@ -132,7 +132,7 @@ The AI mode runs a small language model **entirely on your device** — no inter
 
 Add names, acronyms, or technical jargon that Whisper tends to mishear from **Dictionary** in the menu bar. Entries bias transcription toward the correct spelling (via faster-whisper's `hotwords`) without forcing them to appear when they weren't actually said.
 
-Click **Add Word…** to add an entry, or click any existing entry to remove it. Entries are stored in `~/.wisper/config.json`.
+Click **Add Word…** to add an entry. To remove one, hover over it and choose **Remove**. Entries are stored in `~/.wisper/config.json`.
 
 ---
 

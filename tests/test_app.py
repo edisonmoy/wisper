@@ -1535,7 +1535,10 @@ def test_dictionary_menu_starts_empty(wa):
     assert wa.dictionary_items == {}
 
 
-def test_dictionary_menu_has_no_clear_item_when_empty(wa):
+def test_dictionary_menu_never_has_clear_item(wa):
+    assert "__clear__" not in wa.dictionary_menu.keys()
+    wa.config.dictionary = ["Anthropic"]
+    wa._build_dictionary_menu()
     assert "__clear__" not in wa.dictionary_menu.keys()
 
 
@@ -1545,10 +1548,14 @@ def test_build_dictionary_menu_populates_items_from_config(wa):
     assert set(wa.dictionary_items.keys()) == {"Anthropic", "faster-whisper"}
 
 
-def test_build_dictionary_menu_shows_clear_item_when_nonempty(wa):
-    wa.config.dictionary = ["Anthropic"]
+def test_dictionary_word_has_remove_item_that_removes_it(wa):
+    wa.config.dictionary = ["Anthropic", "Claude"]
     wa._build_dictionary_menu()
-    assert "__clear__" in wa.dictionary_menu.keys()
+    remove = wa.dictionary_items["Anthropic"]["__remove__"]
+    with patch.object(wa.config, "save"):
+        remove.callback(remove)
+    assert wa.config.dictionary == ["Claude"]
+    assert "Anthropic" not in wa.dictionary_items
 
 
 def test_build_dictionary_menu_clears_stale_items(wa):
@@ -1607,16 +1614,6 @@ def test_remove_dictionary_word_saves_config(wa):
     wa.config.dictionary = ["Anthropic"]
     with patch.object(wa.config, "save") as mock_save:
         wa._remove_dictionary_word("Anthropic")
-    mock_save.assert_called_once()
-
-
-def test_clear_dictionary_empties_list_and_saves(wa):
-    wa.config.dictionary = ["Anthropic", "Claude"]
-    wa._build_dictionary_menu()
-    with patch.object(wa.config, "save") as mock_save:
-        wa._clear_dictionary(None)
-    assert wa.config.dictionary == []
-    assert wa.dictionary_items == {}
     mock_save.assert_called_once()
 
 

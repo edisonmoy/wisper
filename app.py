@@ -621,15 +621,15 @@ class WisperApp(rumps.App):
             "Add Word…", callback=self._add_dictionary_word
         )
 
+        # Each word opens a submenu with an explicit Remove action, so a stray
+        # click on the word itself can't delete it.
         for word in self.config.dictionary:
-            item = rumps.MenuItem(word, callback=lambda _, w=word: self._remove_dictionary_word(w))
+            item = rumps.MenuItem(word)
+            item["__remove__"] = rumps.MenuItem(
+                "Remove", callback=lambda _, w=word: self._remove_dictionary_word(w)
+            )
             self.dictionary_menu[f"word:{word}"] = item
             self.dictionary_items[word] = item
-
-        if self.config.dictionary:
-            self.dictionary_menu["__clear__"] = rumps.MenuItem(
-                "— Clear Dictionary", callback=self._clear_dictionary
-            )
 
     def _add_dictionary_word(self, _):
         resp = rumps.Window(
@@ -654,12 +654,6 @@ class WisperApp(rumps.App):
         self.config.save()
         self._build_dictionary_menu()
         logger.info("Dictionary: removed %r", word)
-
-    def _clear_dictionary(self, _):
-        self.config.dictionary = []
-        self.config.save()
-        self._build_dictionary_menu()
-        logger.info("Dictionary: cleared")
 
     # ------------------------------------------------------------ recording
 
